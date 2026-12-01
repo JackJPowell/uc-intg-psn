@@ -70,7 +70,7 @@ jobs:
 
       - name: Build
         run: |
-          uv run --no-dev --group build pyinstaller --clean --onedir \
+          uv run --no-dev --group build pyinstaller --clean --strip --onedir \
             --name "intg-${DRIVER_ID}" \
             --collect-all zeroconf \
             --collect-all playdirector \
