@@ -39,7 +39,10 @@ class PSNSensor(SensorEntity):
                 sensor.Attributes.VALUE: "",
             },
             device_class=sensor.DeviceClasses.CUSTOM,
-            options={sensor.Options.CUSTOM_UNIT: "game"},
+            options={
+                sensor.Options.CUSTOM_UNIT: "game",
+                sensor.Options.CUSTOM_LABEL: "Game",
+            },
         )
 
         self._device: PSNAccount = device
@@ -84,7 +87,7 @@ class PSNAuthenticationSensor(SensorEntity):
                 sensor.Attributes.VALUE: "Checking",
             },
             device_class=sensor.DeviceClasses.CUSTOM,
-            options={},
+            options={sensor.Options.CUSTOM_LABEL: "PSN login"},
         )
 
         self._device: PSNAccount = device
@@ -140,6 +143,12 @@ class PSNDiagnosticSensor(SensorEntity):
             device_class=sensor.DeviceClasses.CUSTOM,
             options={sensor.Options.CUSTOM_UNIT: unit} if unit else {},
         )
+        labels = {
+            "connection": "Remote Play",
+            "current_game_trophies": "Trophy progress",
+        }
+        if kind in labels:
+            self.options[sensor.Options.CUSTOM_LABEL] = labels[kind]
         self._device, self._kind = device, kind
         self.subscribe_to_device(device)
 
@@ -167,3 +176,54 @@ class PSNDiagnosticSensor(SensorEntity):
                 sensor.Attributes.VALUE: value if value is not None else "",
             }
         )
+
+
+class PSNGameStatisticsSensor(SensorEntity):
+    """History values for the active game, shared with the browser."""
+
+    TYPES: ClassVar[dict[str, tuple[str, sensor.DeviceClasses]]] = {
+        "current_game_total_playtime": (
+            "Current game total playtime",
+            sensor.DeviceClasses.DURATION,
+        ),
+        "last_played": ("Last played", sensor.DeviceClasses.TIMESTAMP),
+    }
+
+    def __init__(self, config: PSNConfig, device: PSNAccount, kind: str):
+        label, device_class = self.TYPES[kind]
+        super().__init__(
+            create_entity_id(EntityTypes.SENSOR, config.identifier, kind),
+            f"{config.name} {label}",
+            features=[],
+            attributes={
+                sensor.Attributes.STATE: sensor.States.UNKNOWN,
+                sensor.Attributes.VALUE: "",
+            },
+            device_class=device_class,
+            options={sensor.Options.CUSTOM_LABEL: label},
+        )
+        self._device, self._kind = device, kind
+        self.subscribe_to_device(device)
+
+    async def sync_state(self) -> None:
+        """Publish machine-readable history values; never count session time."""
+        stats = self._device.active_game_stats
+        value = None
+        if stats is not None:
+            if self._kind == "current_game_total_playtime":
+                duration = stats.play_duration
+                if duration is not None:
+                    value = duration.total_seconds() / 3600
+            else:
+                timestamp = stats.last_played_date_time
+                if timestamp is not None and timestamp.utcoffset() is not None:
+                    value = timestamp.isoformat()
+        attributes = {
+            sensor.Attributes.STATE: sensor.States.ON
+            if value is not None
+            else sensor.States.UNKNOWN,
+            sensor.Attributes.VALUE: value if value is not None else "",
+        }
+        if self._kind == "current_game_total_playtime":
+            attributes[sensor.Attributes.UNIT] = "h"
+        self.update(attributes)

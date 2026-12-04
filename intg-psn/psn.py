@@ -78,6 +78,8 @@ class PSNAccount(PollingDevice):
         self._next_presence = self._next_trophies = self._next_progress = (
             self._next_inventory
         ) = 0.0
+        self._next_game_statistics = 0.0
+        self.active_game_stats = None
         self._presence_time = 0.0
         self._presence_data = None
         self._local_status: dict = {}
@@ -228,6 +230,8 @@ class PSNAccount(PollingDevice):
             return connected
 
     async def establish_connection(self) -> None:
+        self._next_game_statistics = 0.0
+        self.active_game_stats = None
         # A new client must authenticate and refresh even after a short sleep.
         self.psn_authenticated = None
         self._next_presence = self._next_trophies = self._next_progress = (
@@ -327,6 +331,8 @@ class PSNAccount(PollingDevice):
         )
         if self.psn_media_title_id != previous_title_id:
             self.active_trophy_progress = None
+            self.active_game_stats = None
+            self._next_game_statistics = 0
             self._next_progress = 0
         self.push_update()
 
@@ -376,6 +382,9 @@ class PSNAccount(PollingDevice):
             if self.psn_media_title_id and now >= self._next_progress:
                 self._next_progress = now + 300
                 self._schedule("progress", self._refresh_progress)
+            if self.psn_media_title_id and now >= self._next_game_statistics:
+                self._next_game_statistics = now + 300
+                self._schedule("game_statistics", self._refresh_game_statistics)
             if self.can_launch_games and now >= self._next_inventory:
                 self._next_inventory = now + 900
                 self._schedule("inventory", self._refresh_inventory)
@@ -435,6 +444,22 @@ class PSNAccount(PollingDevice):
         except Exception as exc:  # noqa: BLE001 - isolate upstream failures at the service boundary
             _LOG.debug("Current game trophies unavailable: %s", type(exc).__name__)
             self._progress_title = title_id
+        self.push_update()
+
+    async def _refresh_game_statistics(self) -> None:
+        """Reuse browser history every five minutes, guarding against title changes."""
+        title_id = self.psn_media_title_id
+        try:
+            stats = await self.get_game_details(title_id)
+            if self.psn_media_title_id == title_id:
+                self.active_game_stats = stats
+        except Exception as exc:  # noqa: BLE001 - isolate upstream history failures
+            if self.psn_media_title_id == title_id:
+                self.active_game_stats = None
+            _LOG.debug("Current game history unavailable: %s", type(exc).__name__)
+        finally:
+            if self.psn_media_title_id != title_id:
+                self._next_game_statistics = 0
         self.push_update()
 
     async def _refresh_inventory(self) -> None:

@@ -26,7 +26,7 @@ from selection import PSNSelect
 from sensor import PSNDiagnosticSensor
 from setup_flow import PSNSetupFlow
 from switch import PSNSwitch
-from ucapi import StatusCodes, media_player, remote, select, switch
+from ucapi import StatusCodes, media_player, remote, select, sensor, switch
 from ucapi.api_definitions import Paging
 from ucapi_framework import BaseIntegrationDriver
 
@@ -173,7 +173,7 @@ async def test_all_entities_keep_original_ids_and_add_subentity_ids():
     device = PSNAccount(cfg)
     entities = entities_for_device(cfg, device)
     ids = {entity.id for entity in entities}
-    assert len(ids) == len(entities) == 14
+    assert len(ids) == len(entities) == 16
     assert "select.account.library_view" not in ids
     assert "sensor.account.active_title_id" in ids
     assert {
@@ -1335,3 +1335,105 @@ async def test_second_console_does_not_automatically_reuse_first_cloud_selection
     assert flow._stage == "cloud_select"
     assert "configured for PlayStation" in str(result.settings)
     assert second.launch_device_id == ""
+
+
+@pytest.mark.asyncio
+async def test_compact_labels_preserve_console_names():
+    cfg = config()
+    entities = {
+        entity.id: entity for entity in entities_for_device(cfg, PSNAccount(cfg))
+    }
+    for entity_id, label in {
+        "sensor.account": "Game",
+        "sensor.account_authentication": "PSN login",
+        "sensor.account.connection": "Remote Play",
+        "sensor.account.current_game_trophies": "Trophy progress",
+    }.items():
+        assert entities[entity_id].options[sensor.Options.CUSTOM_LABEL] == label
+        assert "PlayStation" in str(entities[entity_id].name)
+
+
+@pytest.mark.asyncio
+async def test_history_sensors_are_available_by_default_with_psn():
+    from sensor import PSNGameStatisticsSensor
+
+    for cfg, count in [
+        (config(), 2),
+        (PSNConfig("account", "PSN", "secret"), 2),
+        (PSNConfig("local", "Console"), 0),
+    ]:
+        entities = entities_for_device(cfg, PSNAccount(cfg))
+        assert sum(isinstance(e, PSNGameStatisticsSensor) for e in entities) == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours", [0, 12.5, None])
+async def test_history_sensor_values_and_missing_history(hours):
+    from sensor import PSNGameStatisticsSensor
+
+    cfg = config()
+    device = PSNAccount(cfg)
+    timestamp = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    device.active_game_stats = SimpleNamespace(
+        play_duration=timedelta(hours=hours) if hours is not None else None,
+        last_played_date_time=timestamp,
+    )
+    duration = attach(
+        PSNGameStatisticsSensor(cfg, device, "current_game_total_playtime")
+    )
+    last_played = attach(PSNGameStatisticsSensor(cfg, device, "last_played"))
+    await duration.sync_state()
+    await last_played.sync_state()
+    assert duration.device_class == sensor.DeviceClasses.DURATION
+    assert duration.attributes[sensor.Attributes.UNIT] == "h"
+    assert duration.attributes[sensor.Attributes.VALUE] == (
+        hours if hours is not None else ""
+    )
+    assert duration.attributes[sensor.Attributes.STATE] == (
+        sensor.States.ON if hours is not None else sensor.States.UNKNOWN
+    )
+    assert last_played.device_class == sensor.DeviceClasses.TIMESTAMP
+    assert last_played.attributes[sensor.Attributes.VALUE] == timestamp.isoformat()
+    device.active_game_stats = None
+    for entity in (duration, last_played):
+        await entity.sync_state()
+        assert entity.attributes[sensor.Attributes.STATE] == sensor.States.UNKNOWN
+        assert entity.attributes[sensor.Attributes.VALUE] == ""
+
+
+@pytest.mark.asyncio
+async def test_history_refresh_discards_previous_game_and_handles_failure():
+    cfg = config()
+    device = PSNAccount(cfg)
+    device.psn_media_title_id = "PPSA12345"
+    stats = SimpleNamespace(play_duration=timedelta(hours=12))
+    device.get_game_details = AsyncMock(return_value=stats)
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is stats
+    device.get_game_details.assert_awaited_once_with("PPSA12345")
+
+    async def switch_game(_):
+        device.psn_media_title_id = "PPSA54321"
+        device.active_game_stats = None
+        return stats
+
+    device.get_game_details.side_effect = switch_game
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is None
+    assert device._next_game_statistics == 0
+    device.active_game_stats = stats
+    device.get_game_details.side_effect = CloudError("Unavailable")
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is None
+
+
+@pytest.mark.asyncio
+async def test_game_change_and_stop_clear_history():
+    device = PSNAccount(config())
+    device.psn_media_title_id = "PPSA12345"
+    device.active_game_stats = object()
+    device._next_game_statistics = 100
+    device._publish()
+    assert device.psn_media_title_id == ""
+    assert device.active_game_stats is None
+    assert device._next_game_statistics == 0

@@ -14,7 +14,12 @@ from media_player import PSNMediaPlayer
 from psn import PSNAccount
 from remote_control import PSNRemote
 from selection import PSNSelect
-from sensor import PSNAuthenticationSensor, PSNDiagnosticSensor, PSNSensor
+from sensor import (
+    PSNAuthenticationSensor,
+    PSNDiagnosticSensor,
+    PSNGameStatisticsSensor,
+    PSNSensor,
+)
 from setup_flow import PSNSetupFlow
 from switch import PSNSwitch
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
@@ -32,6 +37,11 @@ def entities_for_device(config, device):
     for kind in PSNDiagnosticSensor.TYPES:
         if kind in {"active_title_id", "connection", "psn_health"} or device.has_psn:
             entities.append(PSNDiagnosticSensor(config, device, kind))
+    if device.has_psn:
+        entities.extend(
+            PSNGameStatisticsSensor(config, device, kind)
+            for kind in PSNGameStatisticsSensor.TYPES
+        )
     if device.has_control:
         entities.extend(
             [

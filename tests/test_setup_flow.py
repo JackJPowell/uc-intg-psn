@@ -666,3 +666,19 @@ async def test_repair_with_missing_saved_ip_asks_for_ip_and_retains_psn(monkeypa
     result = await session.submit(manual_ip=HOST, pin="12345678")
     assert isinstance(result, SetupComplete)
     assert session.entries[first.identifier].npsso == TOKEN
+
+
+@pytest.mark.asyncio
+async def test_psn_setup_provides_statistics_without_prompt(monkeypatch):
+    from driver import entities_for_device
+    from psn import PSNAccount
+    from sensor import PSNGameStatisticsSensor
+
+    session = SetupSession(monkeypatch)
+    form = await session.start("psn_only")
+    assert "game_statistics" not in {row["id"] for row in form.settings}
+    result = await session.submit(npsso=TOKEN)
+    assert isinstance(result, SetupComplete)
+    saved = next(iter(session.entries.values()))
+    entities = entities_for_device(saved, PSNAccount(saved))
+    assert sum(isinstance(e, PSNGameStatisticsSensor) for e in entities) == 2
