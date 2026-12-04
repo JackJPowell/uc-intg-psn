@@ -2,4 +2,4 @@
 
 set -euo pipefail
 cd /app
-exec python -u intg-psn/driver.py "$@"
+exec /opt/venv/bin/python -u intg-psn/driver.py "$@"

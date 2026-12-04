@@ -5,9 +5,10 @@
 """
 
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-from cloud import CloudError, ConsoleSelectionError, normalize_title_id
-from playdirector import BUTTONS, ConsoleError
+from playdirector import BUTTONS, ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
 from ucapi import StatusCodes, media_player
 from ucapi.api_definitions import Pagination
 from ucapi.entity import EntityTypes
@@ -15,8 +16,12 @@ from ucapi.media_player import BrowseMediaItem, BrowseResults
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import MediaPlayerEntity
 
+from cloud import CloudError, ConsoleSelectionError, normalize_title_id
+from const import PSNConfig
+from psn import PSNAccount
+
 _LOG = logging.getLogger(__name__)
-BUTTON_MAP = {
+BUTTON_MAP: dict[str, str] = {
     media_player.Commands.CURSOR_UP: "UP",
     media_player.Commands.CURSOR_DOWN: "DOWN",
     media_player.Commands.CURSOR_LEFT: "LEFT",
@@ -31,7 +36,7 @@ BUTTON_MAP = {
 class PSNMediaPlayer(MediaPlayerEntity):
     """Project coordinator state; browse and launch through its shared services."""
 
-    def __init__(self, config, device):
+    def __init__(self, config: PSNConfig, device: PSNAccount) -> None:
         features = [media_player.Features.BROWSE_MEDIA] if device.has_psn else []
         if device.can_launch_games:
             features.append(media_player.Features.PLAY_MEDIA)
@@ -57,9 +62,7 @@ class PSNMediaPlayer(MediaPlayerEntity):
                 media_player.Attributes.MEDIA_IMAGE_URL: "",
             },
             device_class=media_player.DeviceClasses.STREAMING_BOX,
-            options={media_player.Options.SIMPLE_COMMANDS: sorted(BUTTONS)}
-            if device.has_control
-            else {},
+            options={media_player.Options.SIMPLE_COMMANDS: sorted(BUTTONS)} if device.has_control else {},
         )
         self._device = device
         self.subscribe_to_device(device)
@@ -74,19 +77,17 @@ class PSNMediaPlayer(MediaPlayerEntity):
             }
         )
 
-    async def command(self, cmd_id: str, params=None, *, websocket=None) -> StatusCodes:
+    async def command(self, cmd_id: str, params: dict[str, Any] | None = None, *, websocket: Any = None) -> StatusCodes:
         params = params or {}
         try:
             if cmd_id == media_player.Commands.PLAY_MEDIA:
                 if not self._device.can_launch_games:
                     return StatusCodes.NOT_IMPLEMENTED
-                await self._device.launch_game(
-                    normalize_title_id(params.get("media_id", ""))
-                )
+                await self._device.launch_game(normalize_title_id(params.get("media_id", "")))
             else:
                 if not self._device.has_control:
                     return StatusCodes.SERVICE_UNAVAILABLE
-                actions = {
+                actions: dict[str, Callable[[], Awaitable[None]]] = {
                     media_player.Commands.ON: self._device.power_on,
                     media_player.Commands.OFF: self._device.power_off,
                     media_player.Commands.TOGGLE: self._device.power_toggle,
@@ -101,7 +102,7 @@ class PSNMediaPlayer(MediaPlayerEntity):
                         or params.get("simple_command")
                         or (cmd_id if cmd_id in BUTTONS else None)
                     )
-                    if button not in BUTTONS:
+                    if not isinstance(button, str) or button not in BUTTONS:
                         return StatusCodes.NOT_IMPLEMENTED
                     await self._device.send_button(button)
             return StatusCodes.OK
@@ -115,9 +116,10 @@ class PSNMediaPlayer(MediaPlayerEntity):
             _LOG.exception("PlayStation command failed")
             return StatusCodes.SERVER_ERROR
 
-    async def browse(self, options: media_player.BrowseOptions):
+    async def browse(self, options: media_player.BrowseOptions) -> BrowseResults | StatusCodes:
         if not self._device.has_psn or not self._device.psn_authenticated:
             return StatusCodes.SERVICE_UNAVAILABLE
+        total: int | None
         paging = options.paging
         folder = options.media_id or "psn_library"
         try:
@@ -152,15 +154,11 @@ class PSNMediaPlayer(MediaPlayerEntity):
                 details = [
                     (
                         "Playtime",
-                        f"{duration.total_seconds() / 3600:.1f} hours"
-                        if duration is not None
-                        else "Unavailable",
+                        f"{duration.total_seconds() / 3600:.1f} hours" if duration is not None else "Unavailable",
                     ),
                     (
                         "Play count",
-                        str(stats.play_count)
-                        if stats and stats.play_count is not None
-                        else "Unavailable",
+                        str(stats.play_count) if stats and stats.play_count is not None else "Unavailable",
                     ),
                     (
                         "First played",
@@ -198,14 +196,10 @@ class PSNMediaPlayer(MediaPlayerEntity):
                 )
             elif folder in {"installed_games", "psn_games"}:
                 if folder == "installed_games":
-                    games, total = await self._device.get_installed_game_library(
-                        paging.limit, paging.offset
-                    )
+                    games, total = await self._device.get_installed_game_library(paging.limit, paging.offset)
                     title = "Installed games & apps"
                 else:
-                    rows, total = await self._device.get_game_library(
-                        paging.limit, paging.offset
-                    )
+                    rows, total = await self._device.get_game_library(paging.limit, paging.offset)
                     games = [
                         {
                             "title_id": row.title_id,
@@ -238,9 +232,7 @@ class PSNMediaPlayer(MediaPlayerEntity):
                     can_play=False,
                     items=items,
                 ),
-                pagination=Pagination(
-                    page=paging.page, limit=paging.limit, count=total
-                ),
+                pagination=Pagination(page=paging.page, limit=paging.limit, count=total),
             )
         except (ValueError, TypeError):
             return StatusCodes.BAD_REQUEST

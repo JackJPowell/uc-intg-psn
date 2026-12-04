@@ -1,6 +1,6 @@
 [project]
 name = "uc-intg-psn"
-version = "3.0.4"
+version = "3.0.5"
 description = "UC Integration for PlayStation Network"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -16,22 +16,54 @@ dependencies = [
 ]
 
 [dependency-groups]
-build = [
-    "pyinstaller>=6,<7",
+test = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=7.1.0",
+    "pyyaml>=6",
 ]
-dev = [
+lint = [
+    "ruff>=0.9",
     "pylint",
     "flake8-docstrings",
     "flake8",
     "black",
     "isort",
-    "pytest>=8",
-    "pytest-asyncio>=0.24",
-    "pytest-cov>=7.1.0",
-    "ruff>=0.9",
+]
+typing = ["mypy"]
+build = ["pyinstaller>=6,<7"]
+dev = [
+    {include-group = "test"},
+    {include-group = "lint"},
+    {include-group = "typing"},
+    {include-group = "build"},
 ]
 
+[tool.ruff]
+# Match the minimum supported Python, independently of the build interpreter.
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["api", "cloud", "const", "driver", "media_player", "psn", "remote_control", "selection", "sensor", "setup_flow", "switch"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["intg-psn"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# The pinned UC libraries have annotations but do not ship py.typed markers.
+module = ["ucapi", "ucapi.*", "ucapi_framework", "ucapi_framework.*"]
+follow_untyped_imports = true
+
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["intg-psn"]
+# Preserve the integration's asynchronous tests alongside the demo defaults.
+asyncio_mode = "auto"

@@ -7,7 +7,7 @@ custom script.
 Install the project's runtime dependencies, then run the report tool separately
 against that environment so development and build tools stay out of the report:
 ```shell
-uv sync --no-dev
+uv sync --locked --no-dev
 uv tool run --from pip-licenses pip-licenses --python .venv/bin/python \
   --with-description --with-urls \
   --with-license-file --no-license-path \

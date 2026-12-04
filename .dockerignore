@@ -28,3 +28,9 @@ release-artifacts
 .vscode
 licenses.json
 config.json
+
+.mypy_cache
+
+.venv-ci
+.venv-build
+release-assets

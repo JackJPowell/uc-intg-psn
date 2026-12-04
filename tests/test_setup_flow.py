@@ -6,10 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from const import PSNConfig
 from playdirector import ConsoleError
 from psnawp_api.core.psnawp_exceptions import PSNAWPInvalidTokenError
-from setup_flow import PSNSetupFlow
 from ucapi import (
     AbortDriverSetup,
     DriverSetupRequest,
@@ -18,6 +16,9 @@ from ucapi import (
     SetupComplete,
 )
 from ucapi_framework.setup import SetupSteps
+
+from const import PSNConfig
+from setup_flow import PSNSetupFlow
 
 TOKEN = "a" * 64
 NEW_TOKEN = "b" * 64
@@ -59,26 +60,18 @@ class SetupSession:
             all=lambda: list(self.entries.values()),
             get=self.entries.get,
             contains=lambda key: key in self.entries,
-            add_or_update=Mock(
-                side_effect=lambda entry: self.entries.update({entry.identifier: entry})
-            ),
+            add_or_update=Mock(side_effect=lambda entry: self.entries.update({entry.identifier: entry})),
             remove=Mock(side_effect=lambda key: self.entries.pop(key, None)),
         )
-        self.flow = PSNSetupFlow(
-            self.manager, driver=SimpleNamespace(loop=asyncio.get_running_loop())
-        )
+        self.flow = PSNSetupFlow(self.manager, driver=SimpleNamespace(loop=asyncio.get_running_loop()))
         self.flow._selected_config_id = selected
         self.flow._add_mode = selected is None
         self.flow._await_setup_completion = AsyncMock()
-        self.scan = AsyncMock(
-            return_value=[{"host-ip": HOST, "host-name": "Office PS5"}]
-        )
+        self.scan = AsyncMock(return_value=[{"host-ip": HOST, "host-name": "Office PS5"}])
         self.fallback_scan = AsyncMock(return_value=[])
         self.pair = AsyncMock(return_value=pairing())
         self.api = SimpleNamespace(
-            get_user=Mock(
-                return_value=SimpleNamespace(account_id="123", online_id="Player")
-            ),
+            get_user=Mock(return_value=SimpleNamespace(account_id="123", online_id="Player")),
             psn=SimpleNamespace(authenticator=object()),
             close=Mock(),
         )
@@ -101,9 +94,7 @@ class SetupSession:
         return form
 
     async def submit(self, **values):
-        return await self.flow._handle_user_data_response(
-            SimpleNamespace(input_values=values)
-        )
+        return await self.flow._handle_user_data_response(SimpleNamespace(input_values=values))
 
     def assert_unsaved(self):
         self.manager.add_or_update.assert_not_called()
@@ -126,14 +117,10 @@ async def test_configuration_menu_opens_connection_choices(monkeypatch, action):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["psn_console", "psn_only", "local_only"])
 @pytest.mark.parametrize("manual", [False, True])
-async def test_new_device_modes_complete_with_only_requested_services(
-    monkeypatch, mode, manual
-):
+async def test_new_device_modes_complete_with_only_requested_services(monkeypatch, mode, manual):
     session = SetupSession(monkeypatch)
     await session.start(mode)
-    result = await session.submit(
-        **({"account_id": "123"} if mode == "local_only" else {"npsso": TOKEN})
-    )
+    result = await session.submit(**({"account_id": "123"} if mode == "local_only" else {"npsso": TOKEN}))
     if mode != "psn_only":
         assert_page(result, "device_choice")
         session.assert_unsaved()
@@ -163,9 +150,7 @@ async def test_new_device_modes_complete_with_only_requested_services(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("account", ["saved", "different"])
 @pytest.mark.parametrize("cloud_choice", ["first-cloud", "second-cloud", "__skip__"])
-async def test_second_console_account_and_cloud_choices_are_independent(
-    monkeypatch, account, cloud_choice
-):
+async def test_second_console_account_and_cloud_choices_are_independent(monkeypatch, account, cloud_choice):
     first = saved_console()
     original = copy.deepcopy(first)
     session = SetupSession(monkeypatch, [first])
@@ -192,17 +177,13 @@ async def test_second_console_account_and_cloud_choices_are_independent(
     second = session.entries["console_112233445566"]
     assert second.psn_account_id == ("456" if different else "123")
     assert second.npsso == (NEW_TOKEN if different else TOKEN)
-    assert second.launch_device_id == (
-        "" if cloud_choice == "__skip__" else cloud_choice
-    )
+    assert second.launch_device_id == ("" if cloud_choice == "__skip__" else cloud_choice)
     assert second.ps_device == pairing()
     session.manager.remove.assert_not_called()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "operation", ["credentials", "re_pair", "add_profile", "change_cloud_console"]
-)
+@pytest.mark.parametrize("operation", ["credentials", "re_pair", "add_profile", "change_cloud_console"])
 async def test_existing_device_update_options_preserve_identity(monkeypatch, operation):
     first = saved_console()
     original = copy.deepcopy(first)
@@ -212,9 +193,7 @@ async def test_existing_device_update_options_preserve_identity(monkeypatch, ope
         {"duid": "first-cloud", "device": {"name": "Living Room"}},
         {"duid": "second-cloud", "device": {"name": "Office"}},
     ]
-    session.pair.return_value = pairing(
-        "aabbccddeeff", "extra" if operation == "add_profile" else "paired-user"
-    )
+    session.pair.return_value = pairing("aabbccddeeff", "extra" if operation == "add_profile" else "paired-user")
     values = {"npsso": NEW_TOKEN, "name": "Renamed"}
     if operation != "credentials":
         values[operation] = True
@@ -237,9 +216,7 @@ async def test_existing_device_update_options_preserve_identity(monkeypatch, ope
     assert saved.name == "Renamed"
     assert saved.npsso == NEW_TOKEN
     assert saved.console_host_id == original.console_host_id
-    assert saved.launch_device_id == (
-        "second-cloud" if operation == "change_cloud_console" else "first-cloud"
-    )
+    assert saved.launch_device_id == ("second-cloud" if operation == "change_cloud_console" else "first-cloud")
     if operation == "add_profile":
         assert set(saved.ps_device["profiles"]) == {"paired-user", "extra"}
         assert saved.ps_device["user"] == "extra"
@@ -263,14 +240,10 @@ async def test_existing_device_update_options_preserve_identity(monkeypatch, ope
         TimeoutError(),
     ],
 )
-async def test_failed_registration_returns_pairing_page_and_retry_completes(
-    monkeypatch, operation, failure
-):
+async def test_failed_registration_returns_pairing_page_and_retry_completes(monkeypatch, operation, failure):
     first = saved_console()
     original = copy.deepcopy(first)
-    session = SetupSession(
-        monkeypatch, [first], selected=None if operation == "new" else first.identifier
-    )
+    session = SetupSession(monkeypatch, [first], selected=None if operation == "new" else first.identifier)
     await session.start("psn_console")
     values = {"psn_account": first.identifier}
     if operation != "new":
@@ -314,9 +287,7 @@ async def test_failed_registration_returns_pairing_page_and_retry_completes(
         ({"manual_ip": "192.0.2.999", "pin": "12345678"}, "valid console IP"),
     ],
 )
-async def test_invalid_pairing_input_returns_page_without_contacting_console(
-    monkeypatch, values, message
-):
+async def test_invalid_pairing_input_returns_page_without_contacting_console(monkeypatch, values, message):
     session = SetupSession(monkeypatch)
     await session.start("local_only")
     await session.submit(account_id="123")
@@ -343,18 +314,14 @@ async def test_invalid_pairing_input_returns_page_without_contacting_console(
         ("local_only", {"account_id": str(2**64)}),
     ],
 )
-async def test_invalid_credentials_return_account_page_then_allow_retry(
-    monkeypatch, mode, values
-):
+async def test_invalid_credentials_return_account_page_then_allow_retry(monkeypatch, mode, values):
     session = SetupSession(monkeypatch)
     await session.start(mode)
     result = await session.submit(**values)
     assert_page(result, "error", "account_id" if mode == "local_only" else "npsso")
     session.create_api.assert_not_called()
     session.assert_unsaved()
-    result = await session.submit(
-        **({"account_id": "123"} if mode == "local_only" else {"npsso": TOKEN})
-    )
+    result = await session.submit(**({"account_id": "123"} if mode == "local_only" else {"npsso": TOKEN}))
     assert_page(result, "device_choice")
     await session.submit(device_choice=HOST)
     result = await session.submit(pin="12345678")
@@ -424,9 +391,7 @@ async def test_invalid_cloud_choice_stays_on_selection_page_until_valid(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["psn_only", "local_only"])
-async def test_existing_device_connection_modes_preserve_pairing_and_saved_ids(
-    monkeypatch, mode
-):
+async def test_existing_device_connection_modes_preserve_pairing_and_saved_ids(monkeypatch, mode):
     first = saved_console()
     original = copy.deepcopy(first)
     session = SetupSession(monkeypatch, [first], selected=first.identifier)
@@ -447,9 +412,7 @@ async def test_existing_device_connection_modes_preserve_pairing_and_saved_ids(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile_name", ["paired-user", "   ", "x" * 81])
-async def test_invalid_additional_profile_returns_account_page_and_can_be_corrected(
-    monkeypatch, profile_name
-):
+async def test_invalid_additional_profile_returns_account_page_and_can_be_corrected(monkeypatch, profile_name):
     first = saved_console()
     original = copy.deepcopy(first)
     session = SetupSession(monkeypatch, [first], selected=first.identifier)
@@ -561,9 +524,7 @@ async def test_token_only_updates_exactly_the_token(monkeypatch, paired, json_to
     session = SetupSession(monkeypatch, [first, other], selected=first.identifier)
     form = await session.start("token_only")
     assert {row["id"] for row in form.settings} == {"information", "npsso"}
-    result = await session.submit(
-        npsso='{"npsso": "' + NEW_TOKEN + '"}' if json_token else NEW_TOKEN
-    )
+    result = await session.submit(npsso='{"npsso": "' + NEW_TOKEN + '"}' if json_token else NEW_TOKEN)
     assert isinstance(result, SetupComplete)
     expected = copy.deepcopy(original)
     expected.npsso = NEW_TOKEN
@@ -604,18 +565,14 @@ async def test_token_only_is_offered_only_when_updating_a_saved_config(monkeypat
     for selected in [None, first.identifier]:
         session.flow._selected_config_id = selected
         page = session.flow.get_manual_entry_form()
-        items = next(row for row in page.settings if row["id"] == "setup_mode")[
-            "field"
-        ]["dropdown"]["items"]
+        items = next(row for row in page.settings if row["id"] == "setup_mode")["field"]["dropdown"]["items"]
         assert ("Update NPSSO Token Only" in str(items)) == bool(selected)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("abort", [False, True])
 @pytest.mark.parametrize("re_pair", [False, True])
-async def test_reconfigure_restarts_an_unfinished_pairing_flow(
-    monkeypatch, abort, re_pair
-):
+async def test_reconfigure_restarts_an_unfinished_pairing_flow(monkeypatch, abort, re_pair):
     first = saved_console()
     original = copy.deepcopy(first)
     session = SetupSession(monkeypatch, [first], selected=first.identifier)
@@ -623,9 +580,7 @@ async def test_reconfigure_restarts_an_unfinished_pairing_flow(
     assert_page(await session.submit(re_pair=True), "pin")
     session.assert_unsaved()
     if abort:
-        await session.flow.handle_driver_setup(
-            AbortDriverSetup(IntegrationSetupError.OTHER)
-        )
+        await session.flow.handle_driver_setup(AbortDriverSetup(IntegrationSetupError.OTHER))
     result = await session.flow.handle_driver_setup(DriverSetupRequest(True, {}))
     assert_page(result, "action", "choice")
     result = await session.submit(action="update", choice=first.identifier)

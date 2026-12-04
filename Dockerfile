@@ -12,8 +12,10 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 WORKDIR /app
 COPY . .
-RUN uv sync --no-dev --no-install-project \
-    && python tools/package_sources.py /app
+RUN uv sync --locked --no-dev --no-install-project \
+    && /opt/venv/bin/python tools/package_sources.py /app
+
+RUN /opt/venv/bin/python -c "import ucapi, ucapi_framework, psnawp_api, playdirector, pyremoteplay, Cryptodome"
 
 FROM python:3.14-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /uvx /usr/local/bin/
@@ -34,4 +36,4 @@ ENV UC_DISABLE_MDNS_PUBLISH="false" \
     UC_CONFIG_HOME="/config"
 LABEL org.opencontainers.image.source="https://github.com/jackjpowell/uc-intg-psn"
 
-CMD ["python3", "-u", "intg-psn/driver.py"]
+CMD ["/opt/venv/bin/python", "-u", "intg-psn/driver.py"]

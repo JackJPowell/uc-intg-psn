@@ -6,10 +6,10 @@ on:
       - 'intg-psn/**'
       - 'uv.lock'
       - '.python-version'
+      - '.uc-build.toml'
       - 'tools/**'
       - 'tests/**'
       - '.github/**/*.yml'
-      - '.pylintrc'
       - 'pyproject.toml'
   pull_request:
     branches: [main]
@@ -43,6 +43,7 @@ jobs:
 
       - name: Lint and format with Ruff
         run: |
-          uv run ruff check intg-psn
-          uv run ruff format intg-psn --check
-          uv run pytest tests
+          uv run --locked ruff check intg-psn tests tools
+          uv run --locked ruff format intg-psn tests tools --check
+          uv run --locked mypy
+          uv run --locked pytest tests

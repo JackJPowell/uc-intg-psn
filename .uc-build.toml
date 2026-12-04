@@ -1,0 +1,18 @@
+[packaging]
+# netifaces is built from source in the isolated Python environment.
+native-packages = ["build-essential"]
+prepare-script = "tools/prepare_build.py"
+required-resources = [
+    "data/sources/uc-intg-psn-source.tar.gz",
+    "data/licenses/LICENSE.playdirector",
+    "data/licenses/LICENSE.integration",
+    "data/licenses/THIRD_PARTY_NOTICES.md",
+]
+
+[packaging.resources]
+"build/release-resources/sources" = "data/sources"
+"build/release-resources/licenses" = "data/licenses"
+
+[ci]
+lint-args = ["intg-psn", "tests", "tools"]
+format-args = ["intg-psn", "tests", "tools"]

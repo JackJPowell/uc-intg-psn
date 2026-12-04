@@ -103,3 +103,12 @@ config.json
 env
 licenses.json
 tools/licenses.md
+
+# Static analysis caches
+.mypy_cache/
+.ruff_cache/
+
+# Shared build workflow outputs
+.venv-ci/
+.venv-build/
+release-assets/

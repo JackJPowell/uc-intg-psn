@@ -17,9 +17,7 @@ def download_library_source(destination: Path) -> Path:
     with (root / "uv.lock").open("rb") as source:
         packages = tomllib.load(source)["package"]
     package = next(
-        item
-        for item in packages
-        if item["name"] == "playdirector" and item["version"] == version("playdirector")
+        item for item in packages if item["name"] == "playdirector" and item["version"] == version("playdirector")
     )
     sdist = package["sdist"]
     target = destination / "sources" / Path(urlparse(sdist["url"]).path).name
@@ -33,9 +31,7 @@ def download_library_source(destination: Path) -> Path:
     return target
 
 
-def package_sources(
-    destination: Path, library_source: Path, manifest: Path | None = None
-) -> None:
+def package_sources(destination: Path, library_source: Path, manifest: Path | None = None) -> None:
     """Copy the exact library sdist and archive explicit, non-secret sources."""
     root = Path(__file__).resolve().parents[1]
     sources, licenses = destination / "sources", destination / "licenses"
@@ -45,17 +41,11 @@ def package_sources(
     if library_source.resolve() != target.resolve():
         shutil.copyfile(library_source, target)
     with tarfile.open(library_source, "r:gz") as archive:
-        member = next(
-            row
-            for row in archive.getmembers()
-            if row.name.endswith("/LICENSE") and row.isfile()
-        )
+        member = next(row for row in archive.getmembers() if row.name.endswith("/LICENSE") and row.isfile())
         with archive.extractfile(member) as source:
             (licenses / "LICENSE.playdirector").write_bytes(source.read())
     shutil.copyfile(root / "LICENSE", licenses / "LICENSE.integration")
-    shutil.copyfile(
-        root / "THIRD_PARTY_NOTICES.md", licenses / "THIRD_PARTY_NOTICES.md"
-    )
+    shutil.copyfile(root / "THIRD_PARTY_NOTICES.md", licenses / "THIRD_PARTY_NOTICES.md")
     files = [
         root / name
         for name in (
@@ -64,6 +54,7 @@ def package_sources(
             "README.md",
             "pyproject.toml",
             ".python-version",
+            ".uc-build.toml",
             "uv.lock",
             "driver.json",
             "Dockerfile",
@@ -71,10 +62,9 @@ def package_sources(
             ".dockerignore",
             "CONTRIBUTING.md",
             "setup.sh",
-            "setup.cfg",
-            ".pylintrc",
         )
     ]
+    files.extend((root / "dev").glob("*"))
     files.extend((root / "intg-psn").glob("*.py"))
     files.extend((root / "tests").glob("*.py"))
     files.extend((root / "docs").glob("*.md"))
@@ -85,14 +75,8 @@ def package_sources(
     files.extend((root / ".github" / "workflows").glob("*.yml"))
     with tarfile.open(sources / "uc-intg-psn-source.tar.gz", "w:gz") as archive:
         for path in files:
-            source = (
-                manifest
-                if manifest is not None and path.name == "driver.json"
-                else path
-            )
-            archive.add(
-                source, arcname=str(Path("uc-intg-psn") / path.relative_to(root))
-            )
+            source = manifest if manifest is not None and path.name == "driver.json" else path
+            archive.add(source, arcname=str(Path("uc-intg-psn") / path.relative_to(root)))
 
 
 if __name__ == "__main__":

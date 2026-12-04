@@ -6,14 +6,15 @@ PlayStation Network Game Title Sensor entity for Unfolded Circle Remote Two.
 """
 
 import logging
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from const import PSNConfig
-from psn import PSNAccount
 from ucapi import sensor
 from ucapi.entity import EntityTypes
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import SensorEntity
+
+from const import PSNConfig
+from psn import PSNAccount
 
 _LOG = logging.getLogger(__name__)
 
@@ -74,9 +75,7 @@ class PSNAuthenticationSensor(SensorEntity):
 
     def __init__(self, device_config: PSNConfig, device: PSNAccount):
         """Initialize the NPSSO authentication-status sensor."""
-        entity_id = create_entity_id(
-            EntityTypes.SENSOR, f"{device_config.identifier}_authentication"
-        )
+        entity_id = create_entity_id(EntityTypes.SENSOR, f"{device_config.identifier}_authentication")
 
         super().__init__(
             entity_id,
@@ -130,7 +129,7 @@ class PSNDiagnosticSensor(SensorEntity):
         "current_game_trophies": ("Current Game Trophy Progress", "%"),
     }
 
-    def __init__(self, config, device, kind):
+    def __init__(self, config: PSNConfig, device: PSNAccount, kind: str) -> None:
         label, unit = self.TYPES[kind]
         super().__init__(
             create_entity_id(EntityTypes.SENSOR, config.identifier, kind),
@@ -148,6 +147,7 @@ class PSNDiagnosticSensor(SensorEntity):
             "current_game_trophies": "Trophy progress",
         }
         if kind in labels:
+            assert self.options is not None  # Options are always supplied above.
             self.options[sensor.Options.CUSTOM_LABEL] = labels[kind]
         self._device, self._kind = device, kind
         self.subscribe_to_device(device)
@@ -159,9 +159,7 @@ class PSNDiagnosticSensor(SensorEntity):
             "active_title_id": device.psn_media_title_id or None,
             "connection": device.connection_status,
             "psn_health": device.api_health,
-            "installed_titles": device.installed_count
-            if device.installed_inventory_available
-            else None,
+            "installed_titles": device.installed_count if device.installed_inventory_available else None,
             "trophy_level": summary.get("level"),
             "earned_trophies": summary.get("earned"),
             "platinum_trophies": summary.get("platinum"),
@@ -170,9 +168,7 @@ class PSNDiagnosticSensor(SensorEntity):
         value = values[kind]
         self.update(
             {
-                sensor.Attributes.STATE: sensor.States.ON
-                if value is not None
-                else sensor.States.UNKNOWN,
+                sensor.Attributes.STATE: sensor.States.ON if value is not None else sensor.States.UNKNOWN,
                 sensor.Attributes.VALUE: value if value is not None else "",
             }
         )
@@ -208,7 +204,7 @@ class PSNGameStatisticsSensor(SensorEntity):
     async def sync_state(self) -> None:
         """Publish machine-readable history values; never count session time."""
         stats = self._device.active_game_stats
-        value = None
+        value: float | str | None = None
         if stats is not None:
             if self._kind == "current_game_total_playtime":
                 duration = stats.play_duration
@@ -218,10 +214,8 @@ class PSNGameStatisticsSensor(SensorEntity):
                 timestamp = stats.last_played_date_time
                 if timestamp is not None and timestamp.utcoffset() is not None:
                     value = timestamp.isoformat()
-        attributes = {
-            sensor.Attributes.STATE: sensor.States.ON
-            if value is not None
-            else sensor.States.UNKNOWN,
+        attributes: dict[str, Any] = {
+            sensor.Attributes.STATE: sensor.States.ON if value is not None else sensor.States.UNKNOWN,
             sensor.Attributes.VALUE: value if value is not None else "",
         }
         if self._kind == "current_game_total_playtime":

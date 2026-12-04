@@ -53,15 +53,20 @@ services:
     restart: unless-stopped
 ```
 
+Container startup uses `/opt/venv/bin/python` explicitly. After upgrading an existing
+deployment, remove any persisted custom startup command or set it to
+`/opt/venv/bin/python -u intg-psn/driver.py`. Recreate the container with the same
+configuration volume so saved credentials and console pairings are preserved.
+
 ## Development
 
 Install Python 3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 0.13.10, then prepare the environment and optional local version-check hook:
 
 ```shell
-uv sync
+uv sync --locked
 bash setup.sh
-uv run python intg-psn/driver.py
+uv run --locked python intg-psn/driver.py
 ```
 
 The driver uses the existing `UC_CONFIG_HOME`, discovery settings, and HTTP port
@@ -71,10 +76,23 @@ same port. See [code guidelines](docs/code_guidelines.md) for checks and
 
 `pyproject.toml` defines dependencies and `uv.lock` records preferred versions for
 local development, CI, and Docker. Use `uv add LIBRARY` or `uv add --dev TOOL` to
-change dependencies and commit both files. Normal `uv sync` and `uv run` commands
-may refresh the lockfile; upgrade a compatible pin deliberately with
+change dependencies and commit both files. `uv sync --locked` and `uv run --locked`
+fail if the manifest and lockfile disagree. Run `uv lock` after editing dependency
+declarations; upgrade a compatible pin deliberately with
 `uv lock --upgrade-package PACKAGE`.
 
 Production images install runtime dependencies only, using `/opt/venv`. Keep
 `.python-version` and the Docker base images on the same Python version, and keep
 the CI and Docker uv versions in sync. Rebuild the image after dependency changes.
+
+A development image and reload configuration are provided in `dev/`:
+
+```shell
+docker compose -f dev/docker-compose.yml up --build
+```
+
+This mounts the source at `/app`, preserves configuration at `/config`, and uses
+port 9090 with host networking. Stop any other instance using the same port or
+configuration. Nodemon reloads Python changes using `/opt/venv/bin/python`; the
+image's environment stays outside the source mount. Rebuild after changing
+Python dependencies. Both Dockerfiles use Python 3.14 and the same committed lock.

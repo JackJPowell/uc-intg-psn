@@ -16,10 +16,11 @@ from psnawp_api.core.psnawp_exceptions import (
     PSNAWPNotFoundError,
     PSNAWPTooManyRequestsError,
 )
+from psnawp_api.models.title_stats import TitleStats
 from psnawp_api.models.user import User
 from pyrate_limiter import Duration, Limiter, Rate
-from requests import Session
-from requests.adapters import HTTPAdapter
+from requests import Session  # type: ignore[import-untyped]  # requests does not bundle typing stubs.
+from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
 
 _LOG = logging.getLogger(__name__)
 
@@ -27,11 +28,16 @@ _LOG = logging.getLogger(__name__)
 class PSNRequestLimiter(Limiter):
     """Share a conservative process-wide budget without blocking worker shutdown."""
 
-    def try_acquire(self, name="psnawp-limiter", weight=1, **kwargs):
+    def try_acquire(
+        self,
+        name: str = "psnawp-limiter",
+        weight: int = 1,
+        blocking: bool = False,
+        timeout: int = -1,
+        **kwargs: Any,
+    ) -> bool:
         if not super().try_acquire(name, weight, blocking=False):
-            raise PSNAWPTooManyRequestsError(
-                "Local PSN request budget exhausted; retry later"
-            )
+            raise PSNAWPTooManyRequestsError("Local PSN request budget exhausted; retry later")
         return True
 
 
@@ -43,7 +49,7 @@ _PSN_REQUEST_LIMITER = PSNRequestLimiter(Rate(300, Duration.MINUTE * 15))
 class TimeoutAdapter(HTTPAdapter):
     """Bound requests and share quota without replacing PSNAWP's own limiter."""
 
-    def send(self, request, **kwargs):
+    def send(self, request: Any, **kwargs: Any) -> Any:
         _PSN_REQUEST_LIMITER.try_acquire()
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = (3, 10)
@@ -73,35 +79,31 @@ class PlayStationNetwork:
         """Initialize PlayStationNetwork with NPSSO token."""
         self.rate = Rate(300, Duration.MINUTE * 15)
         self.psn = PSNAWP(npsso, rate_limit=self.rate)
-        self.psn.authenticator.request_builder.session.mount(
-            "https://", TimeoutAdapter()
-        )
+        self.psn.authenticator.request_builder.session.mount("https://", TimeoutAdapter())
         self.client = self.psn.me()
         self.user: User | None = None
         self.data: PlayStationNetworkData | None = None
         self.loop = loop
-        self._pages: dict[tuple[int, int], tuple[float, list, int]] = {}
-        self._titles: dict[str, Any] = {}
+        self._pages: dict[tuple[int, int], tuple[float, list[TitleStats], int]] = {}
+        self._titles: dict[str, TitleStats] = {}
         self._title_expiry: dict[str, float] = {}
         self._platforms: list[str] = []
         self._platform_expiry = 0.0
         self._metadata: dict[str, tuple[float, dict]] = {}
 
-    def validate_connection(self):
+    def validate_connection(self) -> None:
         """Validate the PSN connection by fetching the current user."""
         self.get_user()
 
-    def get_user(self):
+    def get_user(self) -> User:
         """Get the PSN user object."""
         self.user = self.psn.user(online_id="me")
         return self.user
 
-    def close(self):
+    def close(self) -> None:
         """Close the PSN connection and cleanup resources."""
         try:
-            if hasattr(self.psn, "authenticator") and hasattr(
-                self.psn.authenticator, "request_builder"
-            ):
+            if hasattr(self.psn, "authenticator") and hasattr(self.psn.authenticator, "request_builder"):
                 # Close the requests.Session to release connection pool resources
                 session: Session = self.psn.authenticator.request_builder.session
                 if session:
@@ -110,7 +112,7 @@ class PlayStationNetwork:
         except Exception as ex:  # noqa: BLE001 - cleanup must tolerate upstream failures
             _LOG.debug("Error during PSN cleanup: %s", ex)
 
-    def get_title_stats(self, limit: int = 10, offset: int = 0) -> list:
+    def get_title_stats(self, limit: int = 10, offset: int = 0) -> list[TitleStats]:
         """
         Fetch a page of the user's played game library.
 
@@ -120,7 +122,7 @@ class PlayStationNetwork:
         """
         return self.get_game_page(limit, offset)[0]
 
-    def get_game_page(self, limit: int = 10, offset: int = 0) -> tuple[list, int]:
+    def get_game_page(self, limit: int = 10, offset: int = 0) -> tuple[list[TitleStats], int]:
         """Share bounded, cached PSNAWP pages between browser and metadata."""
         limit, offset = max(1, min(100, int(limit))), max(0, int(offset))
         key = (limit, offset)
@@ -131,23 +133,13 @@ class PlayStationNetwork:
         titles = list(iterator)
         total = len(iterator)
         self._pages[key] = (time.monotonic() + 300, titles, total)
-        self._titles.update(
-            {
-                item.title_id.removesuffix("_00"): item
-                for item in titles
-                if item.title_id
-            }
-        )
+        self._titles.update({item.title_id.removesuffix("_00"): item for item in titles if item.title_id})
         self._title_expiry.update(
-            {
-                item.title_id.removesuffix("_00"): time.monotonic() + 300
-                for item in titles
-                if item.title_id
-            }
+            {item.title_id.removesuffix("_00"): time.monotonic() + 300 for item in titles if item.title_id}
         )
         return titles, total
 
-    def get_game_details(self, title_id: str):
+    def get_game_details(self, title_id: str) -> TitleStats | None:
         """Find stats without repeatedly rescanning the same account history."""
         from cloud import normalize_title_id
 
@@ -155,21 +147,14 @@ class PlayStationNetwork:
         deadline = time.monotonic() + 15
         # Refresh a cached record through its originating page when necessary.
         for offset in range(0, 1600, 100):
-            if (
-                title_id in self._titles
-                and self._title_expiry.get(title_id, 0) > time.monotonic()
-            ):
+            if title_id in self._titles and self._title_expiry.get(title_id, 0) > time.monotonic():
                 return self._titles[title_id]
             if time.monotonic() >= deadline:
                 break
             rows, total = self.get_game_page(100, offset)
             if offset + len(rows) >= total:
                 break
-        return (
-            self._titles.get(title_id)
-            if self._title_expiry.get(title_id, 0) > time.monotonic()
-            else None
-        )
+        return self._titles.get(title_id) if self._title_expiry.get(title_id, 0) > time.monotonic() else None
 
     def get_trophy_summary(self) -> dict[str, int]:
         """Retrieve account totals through the public PSNAWP model."""
@@ -178,10 +163,7 @@ class PlayStationNetwork:
         return {
             "level": summary.trophy_level,
             "platinum": trophies.platinum,
-            "earned": sum(
-                getattr(trophies, kind)
-                for kind in ("bronze", "silver", "gold", "platinum")
-            ),
+            "earned": sum(getattr(trophies, kind) for kind in ("bronze", "silver", "gold", "platinum")),
         }
 
     def get_title_progress(self, title_id: str) -> int | None:
@@ -225,14 +207,12 @@ class PlayStationNetwork:
             if time.monotonic() >= deadline:
                 break
             try:
-                rows = self.client.trophy_titles_for_title(
-                    [title + "_00" for title in missing[offset : offset + 20]]
-                )
-                for row in rows:
-                    if row.np_title_id:
-                        details[row.np_title_id.removesuffix("_00")] = {
-                            "name": row.title_name or "",
-                            "image": row.title_icon_url or "",
+                rows = self.client.trophy_titles_for_title([title + "_00" for title in missing[offset : offset + 20]])
+                for trophy_title in rows:
+                    if trophy_title.np_title_id:
+                        details[trophy_title.np_title_id.removesuffix("_00")] = {
+                            "name": trophy_title.title_name or "",
+                            "image": trophy_title.title_icon_url or "",
                         }
             except PSNAWPNotFoundError:
                 continue
@@ -241,24 +221,16 @@ class PlayStationNetwork:
             self._metadata[title] = (time.monotonic() + 3600, metadata)
         return details
 
-    def get_data(self):
+    def get_data(self) -> PlayStationNetworkData:
         """Get the PlayStation Network data."""
-        data: PlayStationNetworkData = PlayStationNetworkData(
-            {}, "", "", False, {}, {}, []
-        )
+        data: PlayStationNetworkData = PlayStationNetworkData({}, "", "", False, {}, {}, [])
 
         if not self.user:
             self.user = self.get_user()
 
         if time.monotonic() >= self._platform_expiry:
             devices = self.client.get_account_devices()
-            self._platforms = sorted(
-                {
-                    row["deviceType"]
-                    for row in devices
-                    if row.get("deviceType") in {"PS4", "PS5"}
-                }
-            )
+            self._platforms = sorted({row["deviceType"] for row in devices if row.get("deviceType") in {"PS4", "PS5"}})
             self._platform_expiry = time.monotonic() + 600
         data.registered_platforms = self._platforms
 
@@ -266,16 +238,9 @@ class PlayStationNetwork:
         data.account_id = self.user.account_id
         data.presence = self.user.get_presence()
 
-        data.available = (
-            data.presence.get("basicPresence", {}).get("availability")
-            == "availableToPlay"
-        )
-        data.platform = (
-            data.presence.get("basicPresence", {}).get("primaryPlatformInfo") or {}
-        )
-        game_title_info_list = data.presence.get("basicPresence", {}).get(
-            "gameTitleInfoList"
-        )
+        data.available = data.presence.get("basicPresence", {}).get("availability") == "availableToPlay"
+        data.platform = data.presence.get("basicPresence", {}).get("primaryPlatformInfo") or {}
+        game_title_info_list = data.presence.get("basicPresence", {}).get("gameTitleInfoList")
 
         if game_title_info_list:
             data.title_metadata = game_title_info_list[0]
