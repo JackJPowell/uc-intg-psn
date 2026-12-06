@@ -9,22 +9,29 @@ import asyncio
 import logging
 import os
 
+from ucapi.entity import Entity
+from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
+
 from const import PSNConfig
 from media_player import PSNMediaPlayer
 from psn import PSNAccount
 from remote_control import PSNRemote
 from selection import PSNSelect
-from sensor import PSNAuthenticationSensor, PSNDiagnosticSensor, PSNSensor
+from sensor import (
+    PSNAuthenticationSensor,
+    PSNDiagnosticSensor,
+    PSNGameStatisticsSensor,
+    PSNSensor,
+)
 from setup_flow import PSNSetupFlow
 from switch import PSNSwitch
-from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
 _LOG = logging.getLogger("driver")
 
 
-def entities_for_device(config, device):
+def entities_for_device(config: PSNConfig, device: PSNAccount) -> list[Entity]:
     """Keep original IDs, with framework sub-entity IDs for additional metrics."""
-    entities = [
+    entities: list[Entity] = [
         PSNMediaPlayer(config, device),
         PSNSensor(config, device),
         PSNAuthenticationSensor(config, device),
@@ -32,6 +39,8 @@ def entities_for_device(config, device):
     for kind in PSNDiagnosticSensor.TYPES:
         if kind in {"active_title_id", "connection", "psn_health"} or device.has_psn:
             entities.append(PSNDiagnosticSensor(config, device, kind))
+    if device.has_psn:
+        entities.extend(PSNGameStatisticsSensor(config, device, kind) for kind in PSNGameStatisticsSensor.TYPES)
     if device.has_control:
         entities.extend(
             [
@@ -60,7 +69,7 @@ class PSNIntegrationDriver(BaseIntegrationDriver):
         return parsed
 
 
-async def main():
+async def main() -> None:
     """Start the Remote Two integration driver."""
     logging.basicConfig()
 

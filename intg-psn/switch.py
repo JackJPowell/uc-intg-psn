@@ -6,15 +6,17 @@ PlayStation Network Power Switch entity for Unfolded Circle Remote Two.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from const import PSNConfig
-from playdirector import ConsoleError
-from psn import PSNAccount
+from playdirector import ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
 from ucapi import StatusCodes, switch
 from ucapi.entity import EntityTypes
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import SwitchEntity
+
+from const import PSNConfig
+from psn import PSNAccount
 
 _LOG = logging.getLogger(__name__)
 
@@ -59,9 +61,7 @@ class PSNSwitch(SwitchEntity):
 
         self.update({switch.Attributes.STATE: state})
 
-    async def command(
-        self, cmd_id: str, params: dict[str, Any] | None = None, *, websocket: Any
-    ) -> StatusCodes:
+    async def command(self, cmd_id: str, params: dict[str, Any] | None = None, *, websocket: Any) -> StatusCodes:
         """
         Execute switch command.
 
@@ -72,11 +72,9 @@ class PSNSwitch(SwitchEntity):
         if not self._device:
             return StatusCodes.SERVICE_UNAVAILABLE
 
-        _LOG.info(
-            "Got %s command request: %s %s", self.id, cmd_id, params if params else ""
-        )
+        _LOG.info("Got %s command request: %s %s", self.id, cmd_id, params if params else "")
 
-        actions = {
+        actions: dict[str, Callable[[], Awaitable[None]]] = {
             switch.Commands.ON: self._device.power_on,
             switch.Commands.OFF: self._device.power_off,
             switch.Commands.TOGGLE: self._device.power_toggle,

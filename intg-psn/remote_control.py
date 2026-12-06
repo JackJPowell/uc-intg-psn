@@ -5,8 +5,10 @@
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-from playdirector import BUTTONS, ConsoleError
+from playdirector import BUTTONS, ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
 from ucapi import StatusCodes, media_player, remote
 from ucapi.entity import EntityTypes
 from ucapi.ui import (
@@ -20,18 +22,19 @@ from ucapi.ui import (
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import RemoteEntity
 
+from const import PSNConfig
+from psn import PSNAccount
+
 SESSION_COMMANDS = {"SESSION_DISCONNECT", "SESSION_RECONNECT"}
 SIMPLE_COMMANDS = sorted(BUTTONS | SESSION_COMMANDS | {"HOME"})
 
 
-def command_parameters(params: dict, sequence: bool = False):
+def command_parameters(params: dict, sequence: bool = False) -> tuple[list[str], int, int, int]:
     """Validate the whole sequence before sending any command."""
     commands = params.get("sequence") if sequence else [params.get("command")]
     if not isinstance(commands, list) or not 1 <= len(commands) <= 32:
         raise ValueError("Invalid sequence")
-    if any(
-        not isinstance(item, str) or item not in SIMPLE_COMMANDS for item in commands
-    ):
+    if any(not isinstance(item, str) or item not in SIMPLE_COMMANDS for item in commands):
         raise ValueError("Unknown command")
     if sequence and any(item in SESSION_COMMANDS for item in commands):
         raise ValueError("Session commands cannot be sequenced")
@@ -42,18 +45,11 @@ def command_parameters(params: dict, sequence: bool = False):
         ("hold", 0, 0, 2500),
     ):
         value = params.get(key, default)
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or not lower <= value <= upper
-        ):
+        if isinstance(value, bool) or not isinstance(value, int) or not lower <= value <= upper:
             raise ValueError("Invalid command timing")
         timings.append(value)
     repeat, delay, hold = timings
-    if (
-        len(commands) * repeat > 64
-        or len(commands) * repeat * (delay + hold + 100) > 60000
-    ):
+    if len(commands) * repeat > 64 or len(commands) * repeat * (delay + hold + 100) > 60000:
         raise ValueError("Sequence too long")
     return commands, repeat, delay, hold
 
@@ -61,7 +57,7 @@ def command_parameters(params: dict, sequence: bool = False):
 class PSNRemote(RemoteEntity):
     """Share one library-managed console session across entity commands."""
 
-    def __init__(self, config, device):
+    def __init__(self, config: PSNConfig, device: PSNAccount) -> None:
         mapping = [
             (Buttons.HOME, "HOME"),
             (Buttons.BACK, "CIRCLE"),
@@ -103,22 +99,14 @@ class PSNRemote(RemoteEntity):
             ],
             attributes={remote.Attributes.STATE: remote.States.UNKNOWN},
             simple_commands=SIMPLE_COMMANDS,
-            button_mapping=[
-                create_btn_mapping(Buttons.POWER, EntityCommand("remote.toggle"))
-            ]
-            + [
-                create_btn_mapping(button, remote.create_send_cmd(command))
-                for button, command in mapping
-            ],
+            button_mapping=[create_btn_mapping(Buttons.POWER, EntityCommand("remote.toggle"))]
+            + [create_btn_mapping(button, remote.create_send_cmd(command)) for button, command in mapping],
             ui_pages=[
                 UiPage(
                     "controller",
                     "PlayStation",
                     grid=Size(4, 6),
-                    items=[
-                        create_ui_text(name, x, y, cmd=remote.create_send_cmd(name))
-                        for name, x, y in layout
-                    ],
+                    items=[create_ui_text(name, x, y, cmd=remote.create_send_cmd(name)) for name, x, y in layout],
                 )
             ],
         )
@@ -137,12 +125,12 @@ class PSNRemote(RemoteEntity):
         )
         self.update({remote.Attributes.STATE: mapped})
 
-    async def command(self, cmd_id: str, params=None, *, websocket=None) -> StatusCodes:
+    async def command(self, cmd_id: str, params: dict[str, Any] | None = None, *, websocket: Any = None) -> StatusCodes:
         if not self._device.has_control:
             return StatusCodes.SERVICE_UNAVAILABLE
         try:
             async with self._command_lock:
-                power = {
+                power: dict[str, Callable[[], Awaitable[None]]] = {
                     remote.Commands.ON: self._device.power_on,
                     remote.Commands.OFF: self._device.power_off,
                     remote.Commands.TOGGLE: self._device.power_toggle,
@@ -165,9 +153,7 @@ class PSNRemote(RemoteEntity):
                             elif name == "SESSION_RECONNECT":
                                 await self._device.reconnect_session()
                             else:
-                                await self._device.send_button(
-                                    name, hold=hold / 1000 if hold else 0.08
-                                )
+                                await self._device.send_button(name, hold=hold / 1000 if hold else 0.08)
                             if delay:
                                 await asyncio.sleep(delay / 1000)
                 else:

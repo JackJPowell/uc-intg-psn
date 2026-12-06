@@ -8,6 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playdirector import ConsoleError
+from psnawp_api.core.psnawp_exceptions import PSNAWPUnauthorizedError
+from ucapi import StatusCodes, media_player, remote, select, sensor, switch
+from ucapi.api_definitions import Paging
+from ucapi_framework import BaseIntegrationDriver
+
 from api import PlayStationNetwork, PlayStationNetworkData
 from cloud import (
     CloudAuthorizationError,
@@ -18,24 +24,17 @@ from cloud import (
 from const import PSNConfig
 from driver import PSNIntegrationDriver, entities_for_device
 from media_player import PSNMediaPlayer
-from playdirector import ConsoleError
 from psn import DiagnosticRPDevice, PSNAccount
-from psnawp_api.core.psnawp_exceptions import PSNAWPUnauthorizedError
 from remote_control import PSNRemote
 from selection import PSNSelect
 from sensor import PSNDiagnosticSensor
 from setup_flow import PSNSetupFlow
 from switch import PSNSwitch
-from ucapi import StatusCodes, media_player, remote, select, switch
-from ucapi.api_definitions import Paging
-from ucapi_framework import BaseIntegrationDriver
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [False, True])
-async def test_standby_logs_session_before_controller_cleanup(
-    monkeypatch, caplog, failure
-):
+async def test_standby_logs_session_before_controller_cleanup(monkeypatch, caplog, failure):
     session = SimpleNamespace(is_stopped=False, is_ready=True, disconnect_reason="")
     device = DiagnosticRPDevice("192.0.2.1", fetch_media=False)
     device._session = session
@@ -104,9 +103,7 @@ class Auth:
             if self.inventory is not None:
                 row["systemData"] = {"installedTitles": {"titles": self.inventory}}
             return Response({"clients": [row]})
-        return Response(
-            {"commands": [{"commandId": "command-1", "commandStatus": self.status}]}
-        )
+        return Response({"commands": [{"commandId": "command-1", "commandStatus": self.status}]})
 
     def post(self, **kwargs):
         self.calls.append(("POST", kwargs))
@@ -173,7 +170,7 @@ async def test_all_entities_keep_original_ids_and_add_subentity_ids():
     device = PSNAccount(cfg)
     entities = entities_for_device(cfg, device)
     ids = {entity.id for entity in entities}
-    assert len(ids) == len(entities) == 14
+    assert len(ids) == len(entities) == 16
     assert "select.account.library_view" not in ids
     assert "sensor.account.active_title_id" in ids
     assert {
@@ -188,10 +185,7 @@ async def test_all_entities_keep_original_ids_and_add_subentity_ids():
     for entity in entities:
         attach(entity)
         await entity.sync_state()
-    assert (
-        len([entity for entity in entities if isinstance(entity, PSNDiagnosticSensor)])
-        == 8
-    )
+    assert len([entity for entity in entities if isinstance(entity, PSNDiagnosticSensor)]) == 8
 
 
 @pytest.mark.asyncio
@@ -225,18 +219,13 @@ async def test_switch_command_failures_are_reported():
     cfg = config()
     device = PSNAccount(cfg)
     device.power_on = AsyncMock(side_effect=ConsoleError("unreachable"))
-    assert (
-        await PSNSwitch(cfg, device).command(switch.Commands.ON, websocket=None)
-        == StatusCodes.SERVICE_UNAVAILABLE
-    )
+    assert await PSNSwitch(cfg, device).command(switch.Commands.ON, websocket=None) == StatusCodes.SERVICE_UNAVAILABLE
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("power_on", [True, False])
 @pytest.mark.parametrize("status", [{}, {"status-code": 620}])
-async def test_power_transition_keeps_entities_in_requested_state_then_expires(
-    monkeypatch, status, power_on
-):
+async def test_power_transition_keeps_entities_in_requested_state_then_expires(monkeypatch, status, power_on):
     device = PSNAccount(config())
     device._control = SimpleNamespace(wake=AsyncMock(), standby=AsyncMock())
     device._local_status = {"status-code": 620 if power_on else 200}
@@ -257,15 +246,11 @@ async def test_power_transition_keeps_entities_in_requested_state_then_expires(
     ):
         attach(entity)
         await entity.sync_state()
-        assert entity.attributes[attributes.STATE] == (
-            states.ON if power_on else states.OFF
-        )
+        assert entity.attributes[attributes.STATE] == (states.ON if power_on else states.OFF)
     monkeypatch.setattr("psn.time.monotonic", lambda: 161)
     device._publish()
     assert device.psn_state == (
-        (media_player.States.OFF if power_on else media_player.States.ON)
-        if status
-        else media_player.States.UNAVAILABLE
+        (media_player.States.OFF if power_on else media_player.States.ON) if status else media_player.States.UNAVAILABLE
     )
 
 
@@ -328,17 +313,10 @@ async def test_remote_validates_entire_sequence_before_input_and_forwards_hold()
     device = PSNAccount(cfg)
     device.send_button = AsyncMock()
     entity = PSNRemote(cfg, device)
-    result = await entity.command(
-        remote.Commands.SEND_CMD_SEQUENCE, {"sequence": ["CROSS", "INVALID"]}
-    )
+    result = await entity.command(remote.Commands.SEND_CMD_SEQUENCE, {"sequence": ["CROSS", "INVALID"]})
     assert result == StatusCodes.BAD_REQUEST
     device.send_button.assert_not_called()
-    assert (
-        await entity.command(
-            remote.Commands.SEND_CMD, {"command": "CROSS", "hold": 250}
-        )
-        == StatusCodes.OK
-    )
+    assert await entity.command(remote.Commands.SEND_CMD, {"command": "CROSS", "hold": 250}) == StatusCodes.OK
     device.send_button.assert_awaited_once_with("CROSS", hold=0.25)
 
 
@@ -380,16 +358,12 @@ async def test_browser_pagination_and_playtime_come_from_stats():
         "psn_games",
         "installed_games",
     ]
-    options = media_player.BrowseOptions(
-        media_id="psn_games", paging=Paging(page=2, limit=3)
-    )
+    options = media_player.BrowseOptions(media_id="psn_games", paging=Paging(page=2, limit=3))
     result = await player.browse(options)
     device.get_game_library.assert_awaited_once_with(3, 3)
     assert result.pagination.count == 7
     detail_id = result.media.items[0].media_id
-    details = await player.browse(
-        media_player.BrowseOptions(media_id=detail_id, paging=Paging(limit=20))
-    )
+    details = await player.browse(media_player.BrowseOptions(media_id=detail_id, paging=Paging(limit=20)))
     assert details.media.items[0].can_play
     assert "12.0 hours" in details.media.items[1].title
 
@@ -444,9 +418,7 @@ def test_cached_history_page_uses_public_iterator_length():
     api = object.__new__(PlayStationNetwork)
     api._pages, api._titles = {}, {}
     api._title_expiry = {}
-    api.client = SimpleNamespace(
-        title_stats=Mock(side_effect=lambda **kwargs: Titles())
-    )
+    api.client = SimpleNamespace(title_stats=Mock(side_effect=lambda **kwargs: Titles()))
     assert api.get_game_page(10, 0)[1] == 4
     assert api.get_game_page(10, 0)[1] == 4
     assert api.client.title_stats.call_count == 1
@@ -457,9 +429,7 @@ def test_original_auth_sensor_maps_to_parent_without_renaming():
         entity_id_separator=".",
         get_device_config=lambda key: key == "account" and config() or None,
     )
-    fake.device_from_entity_id = lambda value: (
-        BaseIntegrationDriver.device_from_entity_id(fake, value)
-    )
+    fake.device_from_entity_id = lambda value: BaseIntegrationDriver.device_from_entity_id(fake, value)
     # Run the actual subclass method with its real base method dispatch.
     driver = object.__new__(PSNIntegrationDriver)
     driver.entity_id_separator = "."
@@ -473,9 +443,7 @@ async def test_artwork_failure_preserves_known_inventory():
     from cloud import Inventory
 
     device = PSNAccount(config())
-    device._psn = SimpleNamespace(
-        psn=SimpleNamespace(authenticator=object()), get_title_metadata=Mock()
-    )
+    device._psn = SimpleNamespace(psn=SimpleNamespace(authenticator=object()), get_title_metadata=Mock())
     device._call = AsyncMock(
         side_effect=[
             Inventory("console-duid", "PlayStation", ("PPSA12345",)),
@@ -522,17 +490,13 @@ async def test_failed_profile_persistence_restores_previous_controller_identity(
         },
     )
     assert not await device.select_profile("two")
-    assert [
-        call.args[0] for call in device._control.select_profile.await_args_list
-    ] == ["two", "one"]
+    assert [call.args[0] for call in device._control.select_profile.await_args_list] == ["two", "one"]
 
 
 @pytest.mark.asyncio
 async def test_account_requests_are_serialized_on_one_worker(monkeypatch):
     device = PSNAccount(PSNConfig("account", "PSN", "secret"))
-    monkeypatch.setattr(
-        "psn.PlayStationNetwork", lambda *args: SimpleNamespace(close=Mock())
-    )
+    monkeypatch.setattr("psn.PlayStationNetwork", lambda *args: SimpleNamespace(close=Mock()))
     device.poll_device = AsyncMock()
     await device.establish_connection()
     active, maximum = 0, 0
@@ -547,6 +511,129 @@ async def test_account_requests_are_serialized_on_one_worker(monkeypatch):
     await asyncio.gather(*(device._call(operation) for _ in range(4)))
     assert maximum == 1
     await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_connect_starts_cloud_while_lan_probe_is_blocked(monkeypatch):
+    device = PSNAccount(config())
+    lan_started, cloud_started, release = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    async def status():
+        lan_started.set()
+        await release.wait()
+        return {"status-code": 200}
+
+    controller = SimpleNamespace(
+        status=AsyncMock(side_effect=status),
+        close=AsyncMock(),
+        credentials=device.device_config.ps_device,
+        connected=False,
+    )
+    monkeypatch.setattr("psn.ConsoleController", Mock(return_value=controller))
+    client = SimpleNamespace(close=Mock())
+    constructor = Mock(return_value=client)
+    monkeypatch.setattr("psn.PlayStationNetwork", constructor)
+    device._refresh_presence = AsyncMock(side_effect=cloud_started.set)
+    try:
+        results = await asyncio.wait_for(asyncio.gather(*(device.connect() for _ in range(3))), 2)
+        assert all(results)
+        await asyncio.wait_for(lan_started.wait(), 2)
+        await asyncio.wait_for(cloud_started.wait(), 2)
+        assert device.is_connected
+        constructor.assert_called_once()
+        controller.status.assert_awaited_once()
+        # Another poll must share the in-flight LAN probe and presence deadline.
+        await device.poll_device()
+        controller.status.assert_awaited_once()
+        device._refresh_presence.assert_awaited_once()
+    finally:
+        await device.disconnect()
+    controller.close.assert_awaited_once()
+    assert not device._background_tasks
+
+
+@pytest.mark.asyncio
+async def test_disconnect_waits_for_inflight_connect_and_stops_polling():
+    device = PSNAccount(PSNConfig("local", "Local"))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def establish():
+        started.set()
+        await release.wait()
+
+    device.establish_connection = establish
+    device.poll_device = AsyncMock()
+    connection = asyncio.create_task(device.connect())
+    await started.wait()
+    disconnection = asyncio.create_task(device.disconnect())
+    await asyncio.sleep(0)
+    assert not disconnection.done()
+    release.set()
+    await asyncio.wait_for(asyncio.gather(connection, disconnection), 2)
+    assert not device.is_connected
+
+
+@pytest.mark.asyncio
+async def test_reconnect_resets_authentication_and_refresh_deadlines(monkeypatch):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    device.psn_authenticated = True
+    device._next_presence = device._next_trophies = device._next_progress = device._next_inventory = (
+        time.monotonic() + 1800
+    )
+    monkeypatch.setattr("psn.PlayStationNetwork", lambda *args: SimpleNamespace(close=Mock()))
+    try:
+        await device.establish_connection()
+        assert device.psn_authenticated is None
+        assert device._next_presence == device._next_trophies == device._next_progress == device._next_inventory == 0
+    finally:
+        await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_authentication_schedules_metrics_without_waiting_for_poll():
+    device = PSNAccount(config())
+    device._psn = SimpleNamespace(get_user=Mock(), get_data=Mock())
+    device._call = AsyncMock(
+        side_effect=[
+            SimpleNamespace(account_id="123"),
+            PlayStationNetworkData({}, "Player", "123", False, {}, {}, ["PS5"]),
+        ]
+    )
+    device._schedule = Mock()
+    await device._refresh_presence()
+    assert [call.args[0] for call in device._schedule.call_args_list] == [
+        "trophies",
+        "inventory",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_empty_inventory_publishes_once(monkeypatch):
+    device = PSNAccount(config())
+    device._psn = SimpleNamespace(psn=SimpleNamespace(authenticator=object()))
+    monkeypatch.setattr("psn.SonyConsoleService", lambda _: SimpleNamespace(inventory=Mock()))
+    device._call = AsyncMock(return_value=SimpleNamespace(duid="console", name="PS5", titles=[]))
+    device.push_update = Mock()
+    await device._refresh_inventory()
+    device.push_update.assert_called_once()
+    assert device.installed_count == 0
+
+
+@pytest.mark.asyncio
+async def test_profile_selector_skips_unchanged_publications():
+    device = PSNAccount(config())
+    device._control = SimpleNamespace(profiles=["one"])
+    device._device_config.ps_device["user"] = "one"
+    entity = attach(PSNSelect(device.device_config, device))
+    store = entity._api.configured_entities
+    store.update_attributes = Mock(side_effect=store.update_attributes)
+    await entity.sync_state()
+    await entity.sync_state()
+    store.update_attributes.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -573,9 +660,7 @@ async def test_local_only_setup_discovers_then_pairs_without_cloud(monkeypatch):
     await flow.query_device({"setup_mode": "local_only"})
     await flow.query_device({"account_id": "123", "add_control": True})
     assert flow._stage == "select"
-    await flow.handle_additional_configuration_response(
-        SimpleNamespace(input_values={"device_choice": "__manual__"})
-    )
+    await flow.handle_additional_configuration_response(SimpleNamespace(input_values={"device_choice": "__manual__"}))
     result = await flow.handle_additional_configuration_response(
         SimpleNamespace(input_values={"manual_ip": "192.0.2.1", "pin": "12345678"})
     )
@@ -614,10 +699,11 @@ async def test_malformed_token_json_returns_form_without_request():
 
 
 def test_psn_clients_share_budget_and_stop_before_sending_when_exhausted(monkeypatch):
-    from api import PSNRequestLimiter
     from psnawp_api.core.psnawp_exceptions import PSNAWPTooManyRequestsError
     from pyrate_limiter import Duration, Rate
     from requests import Response as HTTPResponse
+
+    from api import PSNRequestLimiter
 
     limiter = PSNRequestLimiter(Rate(2, Duration.MINUTE * 15))
     monkeypatch.setattr("api._PSN_REQUEST_LIMITER", limiter)
@@ -697,9 +783,7 @@ async def test_setup_separates_psn_links_from_advanced_local_account_entry(monke
     token_form = await flow.query_device({"setup_mode": "psn_console"})
     assert "https://www.playstation.com/" in str(token_form.settings)
     assert "https://ca.account.sony.com/api/v1/ssocookie" in str(token_form.settings)
-    assert not {"account_id", "launch_device_id", "disable_psn"} & {
-        row["id"] for row in token_form.settings
-    }
+    assert not {"account_id", "launch_device_id", "disable_psn"} & {row["id"] for row in token_form.settings}
     # Error messages must preserve the links needed to recover.
     assert "ssocookie" in str(flow._form("Invalid token").settings)
     local_form = await flow.query_device({"setup_mode": "local_only"})
@@ -718,11 +802,7 @@ async def test_recommended_setup_gets_account_id_and_discovers_console(monkeypat
     )
     monkeypatch.setattr("setup_flow.PlayStationNetwork", lambda *args: api)
     monkeypatch.setattr("setup_flow.parse_npsso_token", lambda value: value)
-    search = AsyncMock(
-        return_value=[
-            {"host-ip": "192.0.2.1", "host-name": "Living Room", "host-type": "PS5"}
-        ]
-    )
+    search = AsyncMock(return_value=[{"host-ip": "192.0.2.1", "host-name": "Living Room", "host-type": "PS5"}])
     monkeypatch.setattr("setup_flow.scan", search)
     result = await flow.query_device({"npsso": "token"})
     search.assert_awaited_once_with(timeout=5)
@@ -745,13 +825,9 @@ async def test_psn_only_setup_skips_local_and_cloud_discovery(monkeypatch):
     )
     monkeypatch.setattr("setup_flow.PlayStationNetwork", lambda *args: api)
     monkeypatch.setattr("setup_flow.parse_npsso_token", lambda value: value)
-    search = AsyncMock(
-        side_effect=AssertionError("PSN-only must not discover consoles")
-    )
+    search = AsyncMock(side_effect=AssertionError("PSN-only must not discover consoles"))
     monkeypatch.setattr("setup_flow.scan", search)
-    cloud = Mock(
-        side_effect=AssertionError("PSN-only must not discover cloud consoles")
-    )
+    cloud = Mock(side_effect=AssertionError("PSN-only must not discover cloud consoles"))
     monkeypatch.setattr("setup_flow.SonyConsoleService", cloud)
     result = await flow.query_device({"npsso": "token"})
     assert result.psn_account_id == "123"
@@ -771,9 +847,7 @@ async def test_discovery_falls_back_to_interfaces_and_can_retry(monkeypatch):
     second.assert_awaited_once_with(timeout=5, directed=True)
     assert "No consoles were found" in str(result.settings)
     assert "Enable Remote Play" in str(result.settings)
-    await flow.handle_additional_configuration_response(
-        SimpleNamespace(input_values={"device_choice": "__rescan__"})
-    )
+    await flow.handle_additional_configuration_response(SimpleNamespace(input_values={"device_choice": "__rescan__"}))
     assert second.await_count == 2
 
 
@@ -841,10 +915,7 @@ def test_discovered_consoles_show_ip_state_and_reported_model():
 def test_cloud_labels_show_names_and_reported_models_without_internal_ids():
     from setup_flow import _cloud_console_label
 
-    assert (
-        _cloud_console_label({"duid": "first-12345678", "device": {"name": "PS5"}})
-        == "PS5"
-    )
+    assert _cloud_console_label({"duid": "first-12345678", "device": {"name": "PS5"}}) == "PS5"
     assert (
         _cloud_console_label(
             {
@@ -857,13 +928,9 @@ def test_cloud_labels_show_names_and_reported_models_without_internal_ids():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "game_platform,title_id", [("PS4", "CUSA01780"), ("PS5", "PPSA12345")]
-)
+@pytest.mark.parametrize("game_platform,title_id", [("PS4", "CUSA01780"), ("PS5", "PPSA12345")])
 @pytest.mark.parametrize("local_title", [False, True])
-async def test_now_playing_preserves_game_platform_and_artwork_on_ps5(
-    game_platform, title_id, local_title
-):
+async def test_now_playing_preserves_game_platform_and_artwork_on_ps5(game_platform, title_id, local_title):
     device = PSNAccount(config())
     device._local_status = {"status-code": 200}
     if local_title:
@@ -895,10 +962,7 @@ async def test_now_playing_preserves_game_platform_and_artwork_on_ps5(
     await player.sync_state()
     assert player.attributes[media_player.Attributes.MEDIA_TITLE] == "Current title"
     assert player.attributes[media_player.Attributes.MEDIA_ARTIST] == game_platform
-    assert (
-        player.attributes[media_player.Attributes.MEDIA_IMAGE_URL]
-        == "https://example.com/current.png"
-    )
+    assert player.attributes[media_player.Attributes.MEDIA_IMAGE_URL] == "https://example.com/current.png"
 
 
 @pytest.mark.asyncio
@@ -933,12 +997,7 @@ async def test_local_title_uses_matching_cached_artwork_without_stale_cloud_titl
     device._local_status = {"status-code": 620}
     device._publish()
     assert device.psn_state == media_player.States.OFF
-    assert (
-        device.psn_media_title
-        == device.psn_media_artist
-        == device.psn_media_image_url
-        == ""
-    )
+    assert device.psn_media_title == device.psn_media_artist == device.psn_media_image_url == ""
 
 
 @pytest.mark.asyncio
@@ -957,19 +1016,12 @@ async def test_presence_from_another_console_platform_does_not_set_local_game():
     )
     device._publish()
     assert device.psn_state == media_player.States.ON
-    assert (
-        device.psn_media_title
-        == device.psn_media_artist
-        == device.psn_media_image_url
-        == ""
-    )
+    assert device.psn_media_title == device.psn_media_artist == device.psn_media_image_url == ""
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("duplicate_console", [False, True])
-async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent(
-    monkeypatch, duplicate_console
-):
+async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent(monkeypatch, duplicate_console):
     from ucapi import RequestUserInput, SetupComplete
     from ucapi_framework.setup import SetupSteps
 
@@ -986,16 +1038,12 @@ async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent
         add_or_update=lambda value: entries.__setitem__(value.identifier, value),
         remove=Mock(),
     )
-    flow = PSNSetupFlow(
-        manager, driver=SimpleNamespace(loop=asyncio.get_running_loop())
-    )
+    flow = PSNSetupFlow(manager, driver=SimpleNamespace(loop=asyncio.get_running_loop()))
     flow._setup_step = SetupSteps.MANUAL_ENTRY
     flow._add_mode = True
     flow._await_setup_completion = AsyncMock()
     flow.get_manual_entry_form()
-    account_form = await flow._handle_user_data_response(
-        SimpleNamespace(input_values={"setup_mode": "psn_console"})
-    )
+    account_form = await flow._handle_user_data_response(SimpleNamespace(input_values={"setup_mode": "psn_console"}))
     assert "psn_account" in {row["id"] for row in account_form.settings}
     cloud_rows = [
         {"duid": "first-cloud", "device": {"name": "PS5"}},
@@ -1014,21 +1062,13 @@ async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent
     )
     monkeypatch.setattr(
         "setup_flow.scan",
-        AsyncMock(
-            return_value=[
-                {"host-ip": "192.0.2.2", "host-name": "PS5", "host-type": "PS5"}
-            ]
-        ),
+        AsyncMock(return_value=[{"host-ip": "192.0.2.2", "host-name": "PS5", "host-type": "PS5"}]),
     )
-    await flow._handle_user_data_response(
-        SimpleNamespace(input_values={"psn_account": first.identifier, "npsso": ""})
-    )
+    await flow._handle_user_data_response(SimpleNamespace(input_values={"psn_account": first.identifier, "npsso": ""}))
     create_api.assert_called_once_with(first.npsso, flow.driver.loop)
     assert flow._pending_device_config.ps_device == {}
     assert flow._pending_device_config.launch_device_id == ""
-    await flow._handle_user_data_response(
-        SimpleNamespace(input_values={"device_choice": "192.0.2.2"})
-    )
+    await flow._handle_user_data_response(SimpleNamespace(input_values={"device_choice": "192.0.2.2"}))
     new_host_id = "aabbccddeeff" if duplicate_console else "112233445566"
     credentials = {
         "device_ip": "192.0.2.2",
@@ -1039,9 +1079,7 @@ async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent
         "profiles": {},
     }
     monkeypatch.setattr("setup_flow.pair_console", AsyncMock(return_value=credentials))
-    result = await flow._handle_user_data_response(
-        SimpleNamespace(input_values={"pin": "12345678"})
-    )
+    result = await flow._handle_user_data_response(SimpleNamespace(input_values={"pin": "12345678"}))
     assert first == saved_first
     if duplicate_console:
         assert isinstance(result, RequestUserInput)
@@ -1050,9 +1088,7 @@ async def test_add_second_ps5_reuses_account_and_keeps_first_console_independent
     else:
         assert flow._stage == "cloud_select"
         assert len(entries) == 1
-        result = await flow._handle_user_data_response(
-            SimpleNamespace(input_values={"cloud_console": "second-cloud"})
-        )
+        result = await flow._handle_user_data_response(SimpleNamespace(input_values={"cloud_console": "second-cloud"}))
         assert isinstance(result, SetupComplete)
         assert len(entries) == 2
         second = entries["console_112233445566"]
@@ -1079,9 +1115,7 @@ async def test_pairing_retry_can_correct_discovered_console_ip(monkeypatch):
     }
     pair = AsyncMock(side_effect=[OSError("unreachable"), credentials])
     monkeypatch.setattr("setup_flow.pair_console", pair)
-    result = await flow.handle_additional_configuration_response(
-        SimpleNamespace(input_values={"pin": "12345678"})
-    )
+    result = await flow.handle_additional_configuration_response(SimpleNamespace(input_values={"pin": "12345678"}))
     ip_field = next(row for row in result.settings if row["id"] == "manual_ip")
     assert ip_field["field"]["text"]["value"] == "192.0.2.1"
     result = await flow.handle_additional_configuration_response(
@@ -1093,9 +1127,7 @@ async def test_pairing_retry_can_correct_discovered_console_ip(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_local_identity", [False, True])
-async def test_update_cannot_pair_a_different_or_already_configured_console(
-    monkeypatch, has_local_identity
-):
+async def test_update_cannot_pair_a_different_or_already_configured_console(monkeypatch, has_local_identity):
     flow = new_setup_flow()
     selected = PSNConfig("selected", "Original", psn_account_id="123")
     if has_local_identity:
@@ -1115,9 +1147,7 @@ async def test_update_cannot_pair_a_different_or_already_configured_console(
     result = await flow.handle_additional_configuration_response(
         SimpleNamespace(input_values={"manual_ip": "192.0.2.2", "pin": "12345678"})
     )
-    expected = (
-        "differs from the saved console" if has_local_identity else "already configured"
-    )
+    expected = "differs from the saved console" if has_local_identity else "already configured"
     assert expected in str(result.settings)
     assert flow._pending_device_config == selected
 
@@ -1198,3 +1228,99 @@ async def test_second_console_does_not_automatically_reuse_first_cloud_selection
     assert flow._stage == "cloud_select"
     assert "configured for PlayStation" in str(result.settings)
     assert second.launch_device_id == ""
+
+
+@pytest.mark.asyncio
+async def test_compact_labels_preserve_console_names():
+    cfg = config()
+    entities = {entity.id: entity for entity in entities_for_device(cfg, PSNAccount(cfg))}
+    for entity_id, label in {
+        "sensor.account": "Game",
+        "sensor.account_authentication": "PSN login",
+        "sensor.account.connection": "Remote Play",
+        "sensor.account.current_game_trophies": "Trophy progress",
+    }.items():
+        assert entities[entity_id].options[sensor.Options.CUSTOM_LABEL] == label
+        assert "PlayStation" in str(entities[entity_id].name)
+
+
+@pytest.mark.asyncio
+async def test_history_sensors_are_available_by_default_with_psn():
+    from sensor import PSNGameStatisticsSensor
+
+    for cfg, count in [
+        (config(), 2),
+        (PSNConfig("account", "PSN", "secret"), 2),
+        (PSNConfig("local", "Console"), 0),
+    ]:
+        entities = entities_for_device(cfg, PSNAccount(cfg))
+        assert sum(isinstance(e, PSNGameStatisticsSensor) for e in entities) == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours", [0, 12.5, None])
+async def test_history_sensor_values_and_missing_history(hours):
+    from sensor import PSNGameStatisticsSensor
+
+    cfg = config()
+    device = PSNAccount(cfg)
+    timestamp = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    device.active_game_stats = SimpleNamespace(
+        play_duration=timedelta(hours=hours) if hours is not None else None,
+        last_played_date_time=timestamp,
+    )
+    duration = attach(PSNGameStatisticsSensor(cfg, device, "current_game_total_playtime"))
+    last_played = attach(PSNGameStatisticsSensor(cfg, device, "last_played"))
+    await duration.sync_state()
+    await last_played.sync_state()
+    assert duration.device_class == sensor.DeviceClasses.DURATION
+    assert duration.attributes[sensor.Attributes.UNIT] == "h"
+    assert duration.attributes[sensor.Attributes.VALUE] == (hours if hours is not None else "")
+    assert duration.attributes[sensor.Attributes.STATE] == (
+        sensor.States.ON if hours is not None else sensor.States.UNKNOWN
+    )
+    assert last_played.device_class == sensor.DeviceClasses.TIMESTAMP
+    assert last_played.attributes[sensor.Attributes.VALUE] == timestamp.isoformat()
+    device.active_game_stats = None
+    for entity in (duration, last_played):
+        await entity.sync_state()
+        assert entity.attributes[sensor.Attributes.STATE] == sensor.States.UNKNOWN
+        assert entity.attributes[sensor.Attributes.VALUE] == ""
+
+
+@pytest.mark.asyncio
+async def test_history_refresh_discards_previous_game_and_handles_failure():
+    cfg = config()
+    device = PSNAccount(cfg)
+    device.psn_media_title_id = "PPSA12345"
+    stats = SimpleNamespace(play_duration=timedelta(hours=12))
+    device.get_game_details = AsyncMock(return_value=stats)
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is stats
+    device.get_game_details.assert_awaited_once_with("PPSA12345")
+
+    async def switch_game(_):
+        device.psn_media_title_id = "PPSA54321"
+        device.active_game_stats = None
+        return stats
+
+    device.get_game_details.side_effect = switch_game
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is None
+    assert device._next_game_statistics == 0
+    device.active_game_stats = stats
+    device.get_game_details.side_effect = CloudError("Unavailable")
+    await device._refresh_game_statistics()
+    assert device.active_game_stats is None
+
+
+@pytest.mark.asyncio
+async def test_game_change_and_stop_clear_history():
+    device = PSNAccount(config())
+    device.psn_media_title_id = "PPSA12345"
+    device.active_game_stats = object()
+    device._next_game_statistics = 100
+    device._publish()
+    assert device.psn_media_title_id == ""
+    assert device.active_game_stats is None
+    assert device._next_game_statistics == 0

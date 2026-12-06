@@ -10,6 +10,7 @@ All I/O uses the caller's refresh-aware PSNAWP authenticator.
 import re
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from psnawp_api.core.psnawp_exceptions import (
     PSNAWPForbiddenError,
@@ -51,10 +52,10 @@ class Inventory:
 class SonyConsoleService:
     """Synchronous service; run only on the account's serialized I/O worker."""
 
-    def __init__(self, authenticator):
+    def __init__(self, authenticator: Any) -> None:
         self.authenticator = authenticator
 
-    def _request(self, method: str, path: str, **kwargs) -> dict:
+    def _request(self, method: str, path: str, **kwargs: Any) -> dict:
         try:
             response = getattr(self.authenticator, method)(
                 url=BASE + path,
@@ -67,15 +68,11 @@ class SonyConsoleService:
                 **kwargs,
             )
         except (PSNAWPUnauthorizedError, PSNAWPForbiddenError) as exc:
-            raise CloudAuthorizationError(
-                "Sony rejected console authorization"
-            ) from exc
+            raise CloudAuthorizationError("Sony rejected console authorization") from exc
         if response.status_code in (401, 403):
             raise CloudAuthorizationError("Sony rejected console authorization")
         if not 200 <= response.status_code < 300:
-            raise CloudError(
-                f"Sony console service returned HTTP {response.status_code}"
-            )
+            raise CloudError(f"Sony console service returned HTTP {response.status_code}")
         try:
             data = response.json()
         except (ValueError, TypeError) as exc:
@@ -93,9 +90,7 @@ class SonyConsoleService:
                 "clients",
                 params={
                     "platform": "PS5",
-                    "includeFields": "device,systemData"
-                    if include_inventory
-                    else "device",
+                    "includeFields": "device,systemData" if include_inventory else "device",
                     "limit": 10,
                     "offset": offset,
                 },
@@ -125,14 +120,10 @@ class SonyConsoleService:
             matches = [
                 row
                 for row in consoles
-                if name
-                and str((row.get("device") or {}).get("name", "")).casefold()
-                == name.casefold()
+                if name and str((row.get("device") or {}).get("name", "")).casefold() == name.casefold()
             ]
         if len(matches) != 1:
-            raise ConsoleSelectionError(
-                "Choose the console for game launching in integration setup"
-            )
+            raise ConsoleSelectionError("Choose the console for game launching in integration setup")
         return matches[0]
 
     def inventory(self, duid: str = "", name: str = "") -> Inventory:
@@ -150,9 +141,7 @@ class SonyConsoleService:
                 except (ValueError, TypeError, KeyError):
                     continue
             titles = tuple(sorted(valid))
-        return Inventory(
-            console["duid"], (console.get("device") or {}).get("name", ""), titles
-        )
+        return Inventory(console["duid"], (console.get("device") or {}).get("name", ""), titles)
 
     def launch(self, title_id: str, duid: str, *, timeout: float = 20) -> None:
         """Submit once, then require completion of the exact returned command."""
@@ -195,11 +184,7 @@ class SonyConsoleService:
                 if isinstance(commands, list)
                 else None
             )
-            command = (
-                command
-                or data.get("command")
-                or (data if "commandStatus" in data else {})
-            )
+            command = command or data.get("command") or (data if "commandStatus" in data else {})
             if command.get("commandId", command_id) != command_id:
                 raise CloudError("Sony returned another command's status")
             status = str(command.get("commandStatus", "")).lower()

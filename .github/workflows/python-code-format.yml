@@ -4,11 +4,12 @@ on:
   push:
     paths:
       - 'intg-psn/**'
-      - 'requirements.txt'
-      - 'test-requirements.txt'
+      - 'uv.lock'
+      - '.python-version'
+      - '.uc-build.toml'
+      - 'tools/**'
       - 'tests/**'
       - '.github/**/*.yml'
-      - '.pylintrc'
       - 'pyproject.toml'
   pull_request:
     branches: [main]
@@ -16,6 +17,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   test:
@@ -28,19 +33,17 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version-file: .python-version
 
-      - name: Install pip
-        run: |
-          python -m pip install --upgrade pip
-
-      - name: Install dependencies
-        run: |
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f test-requirements.txt ]; then pip install -r test-requirements.txt; fi
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: '0.13.10'
+          enable-cache: true
 
       - name: Lint and format with Ruff
         run: |
-          python -m ruff check intg-psn
-          python -m ruff format intg-psn --check
-          python -m pytest tests
+          uv run --locked ruff check intg-psn tests tools
+          uv run --locked ruff format intg-psn tests tools --check
+          uv run --locked mypy
+          uv run --locked pytest tests
