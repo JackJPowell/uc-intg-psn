@@ -7,11 +7,11 @@ PSN Integration Driver.
 
 import asyncio
 import logging
-import os
 
 from ucapi.entity import Entity
 from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
+from api import close_request_limiter
 from const import PSNConfig
 from media_player import PSNMediaPlayer
 from psn import PSNAccount
@@ -71,14 +71,7 @@ class PSNIntegrationDriver(BaseIntegrationDriver):
 
 async def main() -> None:
     """Start the Remote Two integration driver."""
-    logging.basicConfig()
-
-    level = os.getenv("UC_LOG_LEVEL", "DEBUG").upper()
-    logging.getLogger("psn").setLevel(level)
-    logging.getLogger("driver").setLevel(level)
-    logging.getLogger("setup_flow").setLevel(level)
-    logging.getLogger("media_player").setLevel(level)
-    logging.getLogger("sensor").setLevel(level)
+    BaseIntegrationDriver.configure_logging()
 
     driver = PSNIntegrationDriver(
         device_class=PSNAccount,
@@ -93,12 +86,18 @@ async def main() -> None:
         config_class=PSNConfig,
     )
 
-    await driver.register_all_device_instances()
+    try:
+        await driver.register_all_device_instances()
 
-    setup_handler = PSNSetupFlow.create_handler(driver)
-    await driver.api.init("driver.json", setup_handler)
+        setup_handler = PSNSetupFlow.create_handler(driver)
+        await driver.api.init("driver.json", setup_handler)
 
-    await asyncio.Future()
+        await driver.run()
+    finally:
+        try:
+            await driver.shutdown()
+        finally:
+            await asyncio.to_thread(close_request_limiter)
 
 
 if __name__ == "__main__":

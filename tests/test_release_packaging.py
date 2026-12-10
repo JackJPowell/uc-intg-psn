@@ -19,7 +19,7 @@ SPEC.loader.exec_module(packaging)
 def test_shared_builder_preserves_psn_pyinstaller_contract():
     workflow = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())
     job = workflow["jobs"]["build"]
-    assert job["uses"] == "JackJPowell/uc-intg-build/.github/workflows/build.yml@v1"
+    assert job["uses"] == "JackJPowell/uc-intg-build/.github/workflows/build.yml@v1.0.1"
     assert job["permissions"] == {"contents": "write", "actions": "read", "packages": "write"}
     settings = job["with"]
     # The repository suffix drives both image naming and entrypoint discovery.

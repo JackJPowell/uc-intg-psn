@@ -7,10 +7,10 @@ requires-python = ">=3.11,<3.15"
 dependencies = [
     "pyee>=12,<13",
     "ucapi==0.8.0",
-    "PSNAWP==3.0.3",
+    "PSNAWP==3.1.0",
     "pyrate_limiter>=4.0.2,<5.0.0",
     "aiohttp>=3.13.2",
-    "ucapi-framework==1.10.0",
+    "ucapi-framework==1.12.5",
     "packaging>=25.0",
     "playdirector==0.4.2",
 ]
@@ -30,7 +30,9 @@ lint = [
     "black",
     "isort",
 ]
-typing = ["mypy"]
+typing = [
+    "ty>=1.3.0",
+]
 build = ["pyinstaller>=6,<7"]
 dev = [
     {include-group = "test"},
@@ -50,17 +52,15 @@ select = ["E4", "E7", "E9", "F", "I"]
 [tool.ruff.lint.isort]
 known-first-party = ["api", "cloud", "const", "driver", "media_player", "psn", "remote_control", "selection", "sensor", "setup_flow", "switch"]
 
-[tool.mypy]
-python_version = "3.11"
-files = ["intg-psn"]
-check_untyped_defs = true
-disallow_untyped_defs = true
-warn_unused_ignores = true
+[tool.ty.environment]
+python-version = "3.11"
+root = ["./intg-psn"]
 
-[[tool.mypy.overrides]]
-# The pinned UC libraries have annotations but do not ship py.typed markers.
-module = ["ucapi", "ucapi.*", "ucapi_framework", "ucapi_framework.*"]
-follow_untyped_imports = true
+[tool.ty.src]
+include = ["intg-psn"]
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

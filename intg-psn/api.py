@@ -19,8 +19,8 @@ from psnawp_api.core.psnawp_exceptions import (
 from psnawp_api.models.title_stats import TitleStats
 from psnawp_api.models.user import User
 from pyrate_limiter import Duration, Limiter, Rate
-from requests import Session  # type: ignore[import-untyped]  # requests does not bundle typing stubs.
-from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
+from requests import PreparedRequest, Response, Session
+from requests.adapters import HTTPAdapter
 
 _LOG = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class PSNRequestLimiter(Limiter):
         name: str = "psnawp-limiter",
         weight: int = 1,
         blocking: bool = False,
-        timeout: int = -1,
+        timeout: int | float = -1,
         **kwargs: Any,
     ) -> bool:
         if not super().try_acquire(name, weight, blocking=False):
@@ -46,14 +46,32 @@ class PSNRequestLimiter(Limiter):
 _PSN_REQUEST_LIMITER = PSNRequestLimiter(Rate(300, Duration.MINUTE * 15))
 
 
+def close_request_limiter() -> None:
+    """Release the process-wide request budget worker after all accounts stop."""
+    _PSN_REQUEST_LIMITER.close()
+
+
 class TimeoutAdapter(HTTPAdapter):
     """Bound requests and share quota without replacing PSNAWP's own limiter."""
 
-    def send(self, request: Any, **kwargs: Any) -> Any:
+    def send(
+        self,
+        request: PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float | None, float | None] | None = None,
+        verify: bool | str = True,
+        cert: str | tuple[str, str] | None = None,
+        proxies: dict[str, str] | None = None,
+    ) -> Response:
         _PSN_REQUEST_LIMITER.try_acquire()
-        if kwargs.get("timeout") is None:
-            kwargs["timeout"] = (3, 10)
-        return super().send(request, **kwargs)
+        return super().send(
+            request,
+            stream=stream,
+            timeout=(3, 10) if timeout is None else timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+        )
 
 
 @dataclass
@@ -79,8 +97,12 @@ class PlayStationNetwork:
         """Initialize PlayStationNetwork with NPSSO token."""
         self.rate = Rate(300, Duration.MINUTE * 15)
         self.psn = PSNAWP(npsso, rate_limit=self.rate)
-        self.psn.authenticator.request_builder.session.mount("https://", TimeoutAdapter())
-        self.client = self.psn.me()
+        try:
+            self.psn.authenticator.request_builder.session.mount("https://", TimeoutAdapter())
+            self.client = self.psn.me()
+        except BaseException:
+            self.close()
+            raise
         self.user: User | None = None
         self.data: PlayStationNetworkData | None = None
         self.loop = loop
@@ -105,10 +127,17 @@ class PlayStationNetwork:
         try:
             if hasattr(self.psn, "authenticator") and hasattr(self.psn.authenticator, "request_builder"):
                 # Close the requests.Session to release connection pool resources
-                session: Session = self.psn.authenticator.request_builder.session
-                if session:
-                    session.close()
-                    _LOG.debug("PSN session closed successfully")
+                builder = self.psn.authenticator.request_builder
+                session: Session = builder.session
+                try:
+                    if session:
+                        session.close()
+                        _LOG.debug("PSN session closed successfully")
+                finally:
+                    # PSNAWP also owns a SQLite bucket and a limiter worker.
+                    limiter = getattr(builder, "limiter", None)
+                    if limiter is not None:
+                        limiter.close()
         except Exception as ex:  # noqa: BLE001 - cleanup must tolerate upstream failures
             _LOG.debug("Error during PSN cleanup: %s", ex)
 

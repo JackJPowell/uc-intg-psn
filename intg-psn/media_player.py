@@ -8,7 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from playdirector import BUTTONS, ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
+from playdirector import BUTTONS, ConsoleError
 from ucapi import StatusCodes, media_player
 from ucapi.api_definitions import Pagination
 from ucapi.entity import EntityTypes
@@ -195,20 +195,17 @@ class PSNMediaPlayer(MediaPlayerEntity):
                     len(all_items),
                 )
             elif folder in {"installed_games", "psn_games"}:
+                games: list[dict[str, str]]
                 if folder == "installed_games":
                     games, total = await self._device.get_installed_game_library(paging.limit, paging.offset)
                     title = "Installed games & apps"
                 else:
                     rows, total = await self._device.get_game_library(paging.limit, paging.offset)
-                    games = [
-                        {
-                            "title_id": row.title_id,
-                            "name": row.name,
-                            "image": row.image_url,
-                        }
-                        for row in rows
-                        if row.title_id
-                    ]
+                    games = []
+                    for row in rows:
+                        title_id = row.title_id
+                        if title_id:
+                            games.append({"title_id": title_id, "name": row.name or "", "image": row.image_url or ""})
                     title = "Recently played"
                 items = [
                     BrowseMediaItem(

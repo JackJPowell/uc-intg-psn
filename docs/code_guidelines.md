@@ -3,7 +3,7 @@
 - Code line length: 120
 - Use double quotes as default (don't mix and match for simple quoting, checked with pylint).
 - `pyproject.toml` follows uc-intg-demo: Ruff targets Python 3.11 with a 120-character
-  line length and E4/E7/E9/F/I rules; mypy checks typed definitions and unused ignores.
+  line length and E4/E7/E9/F/I rules; ty checks the integration with Python 3.11 semantics.
 - First-party imports and test paths are adapted to `intg-psn`.
 - `test`, `lint`, `typing`, and `build` groups are included by `dev`.
 - Legacy lint tools remain available in the `lint` group. Their removed standalone
@@ -25,13 +25,17 @@ They can also be run anytime on a local developer machine:
 uv run --locked ruff check intg-psn
 uv run --locked ruff format intg-psn --check
 uv run --locked pytest
-uv run --locked mypy
+uv run --locked ty check
 ```
 
-Mypy checks the integration's SDK callbacks, command maps, asynchronous worker
-results and history models. Narrow `import-untyped` comments cover dependencies
-that do not bundle typing metadata. Application errors are not globally ignored.
-Both the shared release CI and the standalone formatting workflow run mypy.
+ty checks the integration's SDK callbacks, command maps, asynchronous worker
+results and history models. Its source scope and module root are `intg-psn`.
+Legacy type-ignore comments do not suppress diagnostics, and no rules are globally
+disabled. Run `uv run --locked ty check` from the repository root.
+
+Both release CI and the standalone formatting workflow run ty. Release CI uses
+uc-intg-build v1.0.1 with `ci.type-checker = "ty"` in `.uc-build.toml`; the builder
+installs the typing dependency group and runs `ty check` with the project settings.
 
 The existing additional development tools are also installed:
 

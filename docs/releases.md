@@ -97,7 +97,7 @@ not replace ARM64 CI, glibc checks, or execution on a glibc 2.38 device.
 
 Test both images with a PATH that excludes `/opt/venv/bin`, and test the development
 image with the source bind-mounted at `/app`. Verify imports with the explicit
-interpreter and confirm production excludes pytest, Ruff, mypy, and PyInstaller.
+interpreter and confirm production excludes pytest, Ruff, ty, and PyInstaller.
 The development Compose service uses nodemon's explicit interpreter path and the
 existing configuration directory. Do not run live validation against saved PSN
 credentials or paired consoles; use an empty temporary configuration and disable

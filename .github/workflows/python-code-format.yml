@@ -45,5 +45,5 @@ jobs:
         run: |
           uv run --locked ruff check intg-psn tests tools
           uv run --locked ruff format intg-psn tests tools --check
-          uv run --locked mypy
+          uv run --locked ty check
           uv run --locked pytest tests

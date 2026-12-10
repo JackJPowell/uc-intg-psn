@@ -8,7 +8,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from playdirector import BUTTONS, ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
+from playdirector import BUTTONS, ConsoleError
 from ucapi import StatusCodes, media_player, remote
 from ucapi.entity import EntityTypes
 from ucapi.ui import (
@@ -34,8 +34,11 @@ def command_parameters(params: dict, sequence: bool = False) -> tuple[list[str],
     commands = params.get("sequence") if sequence else [params.get("command")]
     if not isinstance(commands, list) or not 1 <= len(commands) <= 32:
         raise ValueError("Invalid sequence")
-    if any(not isinstance(item, str) or item not in SIMPLE_COMMANDS for item in commands):
-        raise ValueError("Unknown command")
+    validated_commands: list[str] = []
+    for item in commands:
+        if not isinstance(item, str) or item not in SIMPLE_COMMANDS:
+            raise ValueError("Unknown command")
+        validated_commands.append(item)
     if sequence and any(item in SESSION_COMMANDS for item in commands):
         raise ValueError("Session commands cannot be sequenced")
     timings = []
@@ -51,7 +54,7 @@ def command_parameters(params: dict, sequence: bool = False) -> tuple[list[str],
     repeat, delay, hold = timings
     if len(commands) * repeat > 64 or len(commands) * repeat * (delay + hold + 100) > 60000:
         raise ValueError("Sequence too long")
-    return commands, repeat, delay, hold
+    return validated_commands, repeat, delay, hold
 
 
 class PSNRemote(RemoteEntity):

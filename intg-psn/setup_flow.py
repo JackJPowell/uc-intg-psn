@@ -12,10 +12,10 @@ from ipaddress import ip_address
 from typing import Any
 
 from packaging.version import Version
-from playdirector import account_id_to_base64, pair_console, scan  # type: ignore[import-untyped]
+from playdirector import account_id_to_base64, pair_console, scan
 from psnawp_api.core.psnawp_exceptions import PSNAWPInvalidTokenError
 from psnawp_api.utils.misc import parse_npsso_token
-from pyremoteplay.ddp import async_search  # type: ignore[import-untyped]
+from pyremoteplay.ddp import async_search
 from ucapi import (
     AbortDriverSetup,
     DriverSetupRequest,

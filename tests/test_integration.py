@@ -557,7 +557,7 @@ async def test_connect_starts_cloud_while_lan_probe_is_blocked(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_disconnect_waits_for_inflight_connect_and_stops_polling():
+async def test_disconnect_cancels_inflight_connect_and_stops_polling():
     device = PSNAccount(PSNConfig("local", "Local"))
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -570,10 +570,9 @@ async def test_disconnect_waits_for_inflight_connect_and_stops_polling():
     connection = asyncio.create_task(device.connect())
     await started.wait()
     disconnection = asyncio.create_task(device.disconnect())
-    await asyncio.sleep(0)
-    assert not disconnection.done()
-    release.set()
-    await asyncio.wait_for(asyncio.gather(connection, disconnection), 2)
+    await asyncio.wait_for(disconnection, 2)
+    with pytest.raises(asyncio.CancelledError):
+        await connection
     assert not device.is_connected
 
 

@@ -9,7 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from playdirector import ConsoleError  # type: ignore[import-untyped]  # No py.typed marker.
+from playdirector import ConsoleError
 from ucapi import StatusCodes, switch
 from ucapi.entity import EntityTypes
 from ucapi_framework import create_entity_id

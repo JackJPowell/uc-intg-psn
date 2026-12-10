@@ -16,3 +16,4 @@ required-resources = [
 [ci]
 lint-args = ["intg-psn", "tests", "tools"]
 format-args = ["intg-psn", "tests", "tools"]
+type-checker = "ty"

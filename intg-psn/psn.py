@@ -15,13 +15,13 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, TypeVar
 
-from playdirector import ConsoleController, ConsoleError, account_id_to_base64  # type: ignore[import-untyped]
+from playdirector import ConsoleController, ConsoleError, account_id_to_base64
 from psnawp_api.core.psnawp_exceptions import (
     PSNAWPAuthenticationError,
     PSNAWPUnauthorizedError,
 )
 from psnawp_api.models.title_stats import TitleStats
-from pyremoteplay import RPDevice  # type: ignore[import-untyped]  # No py.typed marker.
+from pyremoteplay import RPDevice
 from ucapi import media_player
 from ucapi_framework.device import PollingDevice
 
@@ -82,7 +82,6 @@ class PSNAccount(PollingDevice):
         self._psn: PlayStationNetwork | None = None
         self._control: ConsoleController | None = None
         self._executor: ThreadPoolExecutor | None = None
-        self._connect_lock = asyncio.Lock()
         self._background_tasks: dict[str, asyncio.Task] = {}
         self._next_presence = self._next_trophies = self._next_progress = self._next_inventory = 0.0
         self._next_game_statistics = 0.0
@@ -213,20 +212,9 @@ class PSNAccount(PollingDevice):
         if task is None or task.done():
             self._background_tasks[name] = asyncio.create_task(factory())
 
-    async def connect(self) -> bool:
-        async with self._connect_lock:
-            if self.is_connected:
-                return True
-            try:
-                connected = await super().connect()
-            except asyncio.CancelledError:
-                await self._disconnect()
-                raise
-            if not connected:
-                await self._disconnect()
-            return connected
-
     async def establish_connection(self) -> None:
+        # A terminated poller may leave resources behind before a direct reconnect.
+        await self.cleanup_resources()
         self._next_game_statistics = 0.0
         self.active_game_stats = None
         # A new client must authenticate and refresh even after a short sleep.
@@ -239,7 +227,16 @@ class PSNAccount(PollingDevice):
             )
         if self.has_psn:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="psn-account")
-            self._psn = await self._call(PlayStationNetwork, self._device_config.npsso, self._loop)
+            # A cancelled await cannot stop a running constructor. Retain its
+            # result so the framework's cleanup hook can close the session.
+            creation = asyncio.create_task(self._call(PlayStationNetwork, self._device_config.npsso, self._loop))
+            try:
+                self._psn = await asyncio.shield(creation)
+            except asyncio.CancelledError:
+                try:
+                    self._psn = await creation
+                finally:
+                    raise asyncio.CancelledError
         # PollingDevice starts the first poll immediately. Do not probe the LAN
         # here: discovery must not hold up CONNECTED or cloud requests.
         self._publish()
@@ -570,23 +567,24 @@ class PSNAccount(PollingDevice):
     async def reconnect_session(self) -> None:
         await self._control_command("reconnect")
 
-    async def disconnect(self) -> None:
-        async with self._connect_lock:
-            await self._disconnect()
-
-    async def _disconnect(self) -> None:
-        """Release resources while holding the connection lifecycle lock."""
-        await super().disconnect()
+    async def cleanup_resources(self) -> None:
+        """Stop account refreshes and release resources after the base poller stops."""
         for task in self._background_tasks.values():
             task.cancel()
         await asyncio.gather(*self._background_tasks.values(), return_exceptions=True)
         self._background_tasks.clear()
-        if self._control:
-            await self._control.close()
-            self._control = None
-        if self._psn:
-            await self._call(self._psn.close)
-            self._psn = None
-        if self._executor:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-            self._executor = None
+        control, self._control = self._control, None
+        psn, self._psn = self._psn, None
+        executor, self._executor = self._executor, None
+        try:
+            if control:
+                await control.close()
+        finally:
+            try:
+                if psn and executor:
+                    # Close after all submitted requests, including requests whose
+                    # asyncio callers were cancelled while their threads kept running.
+                    await asyncio.get_running_loop().run_in_executor(executor, psn.close)
+            finally:
+                if executor:
+                    await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
