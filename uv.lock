@@ -1493,7 +1493,7 @@ wheels = [
 
 [[package]]
 name = "uc-intg-psn"
-version = "3.0.5"
+version = "3.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },
