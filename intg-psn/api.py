@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from psnawp_api import PSNAWP
+from psnawp_api.core.authenticator import TokenResponse
 from psnawp_api.core.psnawp_exceptions import (
     PSNAWPNotFoundError,
     PSNAWPTooManyRequestsError,
@@ -93,10 +94,12 @@ class PlayStationNetwork:
     :raises PSNAWPAuthenticationError: If npsso code is expired or is incorrect.
     """
 
-    def __init__(self, npsso: str, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(
+        self, npsso: str, loop: asyncio.AbstractEventLoop, *, token_response: TokenResponse | None = None
+    ) -> None:
         """Initialize PlayStationNetwork with NPSSO token."""
         self.rate = Rate(300, Duration.MINUTE * 15)
-        self.psn = PSNAWP(npsso, rate_limit=self.rate)
+        self.psn = PSNAWP(npsso, rate_limit=self.rate, token_response=token_response)
         try:
             self.psn.authenticator.request_builder.session.mount("https://", TimeoutAdapter())
             self.client = self.psn.me()
@@ -109,13 +112,16 @@ class PlayStationNetwork:
         self._pages: dict[tuple[int, int], tuple[float, list[TitleStats], int]] = {}
         self._titles: dict[str, TitleStats] = {}
         self._title_expiry: dict[str, float] = {}
-        self._platforms: list[str] = []
-        self._platform_expiry = 0.0
         self._metadata: dict[str, tuple[float, dict]] = {}
 
     def validate_connection(self) -> None:
         """Validate the PSN connection by fetching the current user."""
         self.get_user()
+
+    def export_token_response(self) -> TokenResponse | None:
+        """Copy credentials for an in-memory reconnect, retaining their expiry times."""
+        token = self.psn.authenticator.token_response
+        return token.copy() if token is not None else None
 
     def get_user(self) -> User:
         """Get the PSN user object."""
@@ -168,21 +174,8 @@ class PlayStationNetwork:
         )
         return titles, total
 
-    def get_game_details(self, title_id: str) -> TitleStats | None:
-        """Find stats without repeatedly rescanning the same account history."""
-        from cloud import normalize_title_id
-
-        title_id = normalize_title_id(title_id)
-        deadline = time.monotonic() + 15
-        # Refresh a cached record through its originating page when necessary.
-        for offset in range(0, 1600, 100):
-            if title_id in self._titles and self._title_expiry.get(title_id, 0) > time.monotonic():
-                return self._titles[title_id]
-            if time.monotonic() >= deadline:
-                break
-            rows, total = self.get_game_page(100, offset)
-            if offset + len(rows) >= total:
-                break
+    def get_cached_game_details(self, title_id: str) -> TitleStats | None:
+        """Read history already loaded by browsing or a sensor without network I/O."""
         return self._titles.get(title_id) if self._title_expiry.get(title_id, 0) > time.monotonic() else None
 
     def get_trophy_summary(self) -> dict[str, int]:
@@ -215,13 +208,8 @@ class PlayStationNetwork:
         if not title_ids:
             return details
         deadline = now + 20
-        # Share history pages; never reimplement Sony's game-list paginator.
-        for offset in range(0, 800, 100):
-            if time.monotonic() >= deadline:
-                break
-            _, total = self.get_game_page(100, offset)
-            if set(title_ids).issubset(self._titles) or offset + 100 >= total:
-                break
+        # Use history already loaded by the browser or sensors. Scanning up to
+        # 800 games for artwork used to block every other account request.
         missing = []
         for title_id in title_ids:
             row = self._titles.get(title_id)
@@ -256,12 +244,6 @@ class PlayStationNetwork:
 
         if not self.user:
             self.user = self.get_user()
-
-        if time.monotonic() >= self._platform_expiry:
-            devices = self.client.get_account_devices()
-            self._platforms = sorted({row["deviceType"] for row in devices if row.get("deviceType") in {"PS4", "PS5"}})
-            self._platform_expiry = time.monotonic() + 600
-        data.registered_platforms = self._platforms
 
         data.username = self.user.online_id
         data.account_id = self.user.account_id

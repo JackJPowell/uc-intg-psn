@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any, TypeVar
 
 from playdirector import ConsoleController, ConsoleError, account_id_to_base64
+from psnawp_api.core.authenticator import TokenResponse
 from psnawp_api.core.psnawp_exceptions import (
     PSNAWPAuthenticationError,
     PSNAWPUnauthorizedError,
@@ -80,6 +81,8 @@ class PSNAccount(PollingDevice):
             driver=driver,
         )
         self._psn: PlayStationNetwork | None = None
+        self._token_response: TokenResponse | None = None
+        self._token_npsso = ""
         self._control: ConsoleController | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._background_tasks: dict[str, asyncio.Task] = {}
@@ -229,7 +232,15 @@ class PSNAccount(PollingDevice):
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="psn-account")
             # A cancelled await cannot stop a running constructor. Retain its
             # result so the framework's cleanup hook can close the session.
-            creation = asyncio.create_task(self._call(PlayStationNetwork, self._device_config.npsso, self._loop))
+            credentials = (
+                {"token_response": self._token_response}
+                if self._token_response is not None and self._token_npsso == self._device_config.npsso
+                else {}
+            )
+            creation = asyncio.create_task(
+                self._call(PlayStationNetwork, self._device_config.npsso, self._loop, **credentials)
+            )
+            self._token_npsso = self._device_config.npsso
             try:
                 self._psn = await asyncio.shield(creation)
             except asyncio.CancelledError:
@@ -350,15 +361,15 @@ class PSNAccount(PollingDevice):
         """Start due account work as soon as authentication or title data arrives."""
         now = time.monotonic()
         if self._psn and self.psn_authenticated:
-            if now >= self._next_trophies:
-                self._next_trophies = now + 1800
-                self._schedule("trophies", self._refresh_trophies)
             if self.psn_media_title_id and now >= self._next_progress:
                 self._next_progress = now + 300
                 self._schedule("progress", self._refresh_progress)
             if self.psn_media_title_id and now >= self._next_game_statistics:
                 self._next_game_statistics = now + 300
                 self._schedule("game_statistics", self._refresh_game_statistics)
+            if now >= self._next_trophies:
+                self._next_trophies = now + 1800
+                self._schedule("trophies", self._refresh_trophies)
             if self.can_launch_games and now >= self._next_inventory:
                 self._next_inventory = now + 900
                 self._schedule("inventory", self._refresh_inventory)
@@ -375,7 +386,6 @@ class PSNAccount(PollingDevice):
                     raise PSNAWPAuthenticationError("PSN account differs from the saved account")
                 self.psn_authenticated = True
                 self.push_update()
-                self._schedule_account_refreshes()
             data = await self._call(psn.get_data)
             expected = self._device_config.psn_account_id
             if expected and account_id_to_base64(expected) != account_id_to_base64(data.account_id):
@@ -385,6 +395,7 @@ class PSNAccount(PollingDevice):
             if not expected:
                 self._save(psn_account_id=data.account_id)
         except AUTH_ERRORS:
+            self._token_response = None
             self.psn_authenticated, self.psn_error = False, "PSN authentication expired"
             self._presence_data = None
             self.installed_inventory_available = False
@@ -487,9 +498,31 @@ class PSNAccount(PollingDevice):
         ], len(self._installed_ids)
 
     async def get_game_details(self, title_id: str) -> TitleStats | None:
-        if not self._psn:
+        psn = self._psn
+        if not psn:
             raise CloudError("PSN account is unavailable")
-        return await self._call(self._psn.get_game_details, title_id)
+        title_id = normalize_title_id(title_id)
+        cached = await self._call(psn.get_cached_game_details, title_id)
+        if cached is not None:
+            return cached
+        deadline = time.monotonic() + 15
+        offset = 0
+        while offset < 1600:
+            if self._psn is not psn or time.monotonic() >= deadline:
+                break
+            # History is ordered by recency. Keep the usual active-game lookup
+            # small on a cold start; only scan older pages when needed.
+            limit = 20 if offset == 0 else min(100, 1600 - offset)
+            # Release the single session worker between pages so interactive
+            # browsing and presence checks can interleave with a large scan.
+            rows, total = await self._call(psn.get_game_page, limit, offset)
+            for row in rows:
+                if row.title_id and normalize_title_id(row.title_id) == title_id:
+                    return row
+            if not rows or offset + len(rows) >= total:
+                break
+            offset += limit
+        return None
 
     async def launch_game(self, title_id: str) -> None:
         if not self.can_launch_games or not self._psn or not self.psn_authenticated:
@@ -584,7 +617,14 @@ class PSNAccount(PollingDevice):
                 if psn and executor:
                     # Close after all submitted requests, including requests whose
                     # asyncio callers were cancelled while their threads kept running.
-                    await asyncio.get_running_loop().run_in_executor(executor, psn.close)
+                    def close_client() -> None:
+                        try:
+                            if self.psn_authenticated is True:
+                                self._token_response = psn.export_token_response()
+                        finally:
+                            psn.close()
+
+                    await asyncio.get_running_loop().run_in_executor(executor, close_client)
             finally:
                 if executor:
                     await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)

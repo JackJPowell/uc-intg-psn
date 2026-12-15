@@ -1,0 +1,204 @@
+"""Offline regressions for reconnect authentication and shared history requests."""
+
+import asyncio
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from requests import Response
+
+from api import PlayStationNetwork
+from const import PSNConfig
+from psn import PSNAccount
+
+
+@pytest.mark.parametrize("reuse_token", [False, True])
+def test_login_request_chain_and_presence_without_device_discovery(monkeypatch, reuse_token):
+    token = {
+        "access_token": "access",
+        "access_token_expires_at": time.time() + 3600,
+        "expires_in": 3600,
+        "refresh_token": "refresh",
+        "refresh_token_expires_in": 86400,
+    }
+    responses = []
+    if not reuse_token:
+        authorization = Response()
+        authorization.status_code = 302
+        authorization.headers["Location"] = "com.scee.psxandroid.scecompcall://redirect?code=example"
+        responses.append(authorization)
+        access = Response()
+        access.status_code = 200
+        access._content = json.dumps(token).encode()
+        responses.append(access)
+    profile = Response()
+    profile.status_code = 200
+    profile._content = b'{"profile":{"accountId":"123","onlineId":"Player"}}'
+    presence = Response()
+    presence.status_code = 200
+    presence._content = b'{"basicPresence":{"primaryPlatformInfo":{"onlineStatus":"online"}}}'
+    responses.extend([profile, presence])
+
+    def send(request, **kwargs):
+        response = responses.pop(0)
+        response.request = request
+        response.url = request.url
+        return response
+
+    transport = Mock(side_effect=send)
+    monkeypatch.setattr("api.HTTPAdapter.send", transport)
+    api = PlayStationNetwork("unused", None, token_response=token if reuse_token else None)
+    try:
+        assert transport.call_count == 0  # Construction does not authenticate.
+        assert api.get_user().account_id == "123"
+        assert transport.call_count == (1 if reuse_token else 3)
+        assert api.get_data().account_id == "123"
+        assert transport.call_count == (2 if reuse_token else 4)
+        assert "/basicPresences" in transport.call_args.args[0].url
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("changed_token,authenticated", [(False, True), (True, True), (False, False)])
+async def test_reconnect_reuses_only_verified_credentials_for_same_npsso(monkeypatch, changed_token, authenticated):
+    token = {"access_token": "access", "access_token_expires_at": 123, "refresh_token": "refresh"}
+    upstreams = []
+
+    def create_upstream(*args, **kwargs):
+        upstream = SimpleNamespace(
+            authenticator=SimpleNamespace(
+                token_response=kwargs["token_response"],
+                request_builder=SimpleNamespace(session=Mock(), limiter=Mock()),
+            ),
+            me=Mock(),
+        )
+        upstreams.append(upstream)
+        return upstream
+
+    monkeypatch.setattr("api.PSNAWP", create_upstream)
+    device = PSNAccount(PSNConfig("account", "PSN", "original"))
+    device.poll_device = AsyncMock()
+    try:
+        assert await device.connect()
+        upstreams[0].authenticator.token_response = token
+        device.psn_authenticated = authenticated
+        await device.disconnect()
+        if changed_token:
+            device._device_config.npsso = "replacement"
+        assert await device.connect()
+        restored = upstreams[1].authenticator.token_response
+        if authenticated and not changed_token:
+            assert restored == token
+            assert restored is not token
+        else:
+            assert restored is None
+        # Reusing credentials still requires a fresh account identity check.
+        assert device.psn_authenticated is None
+    finally:
+        await device.disconnect()
+
+
+async def test_history_scan_releases_session_worker_between_pages():
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    device._executor = ThreadPoolExecutor(max_workers=1)
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    order = []
+    target = SimpleNamespace(title_id="PPSA12345_00")
+
+    def page(limit, offset):
+        order.append(offset)
+        if offset == 0:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            assert limit == 20
+            return [SimpleNamespace(title_id="PPSA54321")] * 20, 21
+        return [target], 21
+
+    device._psn = SimpleNamespace(get_cached_game_details=Mock(return_value=None), get_game_page=page, close=Mock())
+    scan = asyncio.create_task(device.get_game_details("PPSA12345"))
+    browse = None
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        browse = asyncio.create_task(device._call(lambda: order.append("browse")))
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.wait_for(scan, 2) is target
+        await browse
+        assert order == [0, "browse", 20]
+    finally:
+        release.set()
+        await asyncio.gather(scan, *([browse] if browse else []), return_exceptions=True)
+        await device.cleanup_resources()
+
+
+async def test_history_details_reuses_browser_cache_without_fetching_pages():
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    api = object.__new__(PlayStationNetwork)
+    target = SimpleNamespace(title_id="PPSA12345")
+    api._titles = {target.title_id: target}
+    api._title_expiry = {target.title_id: float("inf")}
+    api.get_game_page = Mock(side_effect=AssertionError("Cached history needs no request"))
+    device._psn = api
+
+    async def call(function, *args):
+        return function(*args)
+
+    device._call = call
+    assert await device.get_game_details("PPSA12345_00") is target
+    api.get_game_page.assert_not_called()
+
+
+async def test_cold_history_lookup_stops_after_small_recent_page():
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    target = SimpleNamespace(title_id="PPSA12345_00")
+    api = SimpleNamespace(
+        get_cached_game_details=Mock(return_value=None), get_game_page=Mock(return_value=([target], 1000))
+    )
+    device._psn = api
+
+    async def call(function, *args):
+        return function(*args)
+
+    device._call = call
+    assert await device.get_game_details("PPSA12345") is target
+    api.get_game_page.assert_called_once_with(20, 0)
+
+
+def test_inventory_artwork_uses_cached_history_and_batches_missing_titles():
+    api = object.__new__(PlayStationNetwork)
+    api._metadata = {}
+    api._titles = {"PPSA12345": SimpleNamespace(name="Cached game", image_url="cached.png")}
+    api.get_game_page = Mock(side_effect=AssertionError("Artwork must not scan account history"))
+    api.client = SimpleNamespace(
+        trophy_titles_for_title=Mock(
+            return_value=[
+                SimpleNamespace(np_title_id="PPSA54321_00", title_name="Other game", title_icon_url="other.png")
+            ]
+        )
+    )
+    assert api.get_title_metadata(["PPSA12345", "PPSA54321"]) == {
+        "PPSA12345": {"name": "Cached game", "image": "cached.png"},
+        "PPSA54321": {"name": "Other game", "image": "other.png"},
+    }
+    api.client.trophy_titles_for_title.assert_called_once_with(["PPSA54321_00"])
+    api.get_game_page.assert_not_called()
+
+
+async def test_active_game_metrics_are_queued_before_account_totals_and_inventory():
+    device = PSNAccount(PSNConfig("account", "PSN", "secret", launch_device_id="console"))
+    device._psn = Mock()
+    device.psn_authenticated = True
+    device.psn_media_title_id = "PPSA12345"
+    device._schedule = Mock()
+    device._schedule_account_refreshes()
+    assert [call.args[0] for call in device._schedule.call_args_list] == [
+        "progress",
+        "game_statistics",
+        "trophies",
+        "inventory",
+    ]
