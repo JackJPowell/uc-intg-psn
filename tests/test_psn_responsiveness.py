@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from psnawp_api.core.psnawp_exceptions import PSNAWPUnauthorizedError
-from requests import Request, Response, Timeout
+from requests import ConnectionError, Request, Response, Timeout
 
-from api import PlayStationNetwork, TimeoutAdapter
+from api import PlayStationNetwork, PlayStationNetworkData, TimeoutAdapter
 from const import PSNConfig
 from psn import PSNAccount
 
@@ -259,3 +259,86 @@ async def test_launch_requests_reach_psn_regardless_of_authentication_sensor(mon
     monkeypatch.setattr("psn.SonyConsoleService", lambda _: service)
     await device.launch_game("PPSA12345")
     device._call.assert_awaited_once_with(service.launch, "PPSA12345", "console")
+
+
+@pytest.mark.parametrize("stage", ["get_user", "get_data"])
+@pytest.mark.parametrize("failure", [ConnectionError, Timeout])
+async def test_initial_presence_retries_transport_failures(monkeypatch, stage, failure):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret", psn_account_id="123"))
+    data = PlayStationNetworkData({}, "Player", "123", False, {}, {}, [])
+    client = SimpleNamespace(
+        get_user=Mock(return_value=SimpleNamespace(account_id="123")), get_data=Mock(return_value=data)
+    )
+    getattr(client, stage).side_effect = [failure(), failure(), getattr(client, stage).return_value]
+    device._psn = client
+    device._call = AsyncMock(side_effect=lambda fn, *args: fn(*args))
+    device._publish = Mock()
+    device._schedule_account_refreshes = Mock()
+    device.push_update = Mock()
+    sleep = AsyncMock()
+    monkeypatch.setattr("psn.asyncio.sleep", sleep)
+
+    await device._refresh_presence()
+
+    assert [call.args for call in sleep.await_args_list] == [(2,), (5,)]
+    assert getattr(client, stage).call_count == 3
+    assert device.psn_authenticated is True
+    assert device.psn_error == ""
+    assert device._presence_data is data
+
+
+@pytest.mark.parametrize(
+    "authenticated, failure, attempts",
+    [
+        (None, ConnectionError, 3),
+        (True, ConnectionError, 1),
+        (None, PSNAWPUnauthorizedError, 1),
+        (None, ValueError, 1),
+    ],
+)
+async def test_presence_retry_is_bounded_and_only_for_initial_transport_errors(
+    monkeypatch, authenticated, failure, attempts
+):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    device._psn = Mock()
+    device.psn_authenticated = authenticated
+    device._call = AsyncMock(side_effect=failure("unavailable"))
+    device._publish = Mock()
+    device._schedule_account_refreshes = Mock()
+    sleep = AsyncMock()
+    monkeypatch.setattr("psn.asyncio.sleep", sleep)
+
+    await device._refresh_presence()
+
+    assert device._call.await_count == attempts
+    assert sleep.await_count == attempts - 1
+    assert device.psn_authenticated is (False if failure is PSNAWPUnauthorizedError else authenticated)
+    device._publish.assert_called_once()
+    device._schedule_account_refreshes.assert_called_once()
+
+
+async def test_disconnect_cancels_initial_presence_retry_without_blocking_other_work(monkeypatch):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    device._psn = Mock()
+    retry_started, release = asyncio.Event(), asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def retry_sleep(delay):
+        retry_started.set()
+        await release.wait()
+
+    monkeypatch.setattr("psn.asyncio.sleep", retry_sleep)
+    device._call = AsyncMock(side_effect=ConnectionError("not ready"))
+    device._schedule("presence", device._refresh_presence)
+    task = device._background_tasks["presence"]
+    await asyncio.wait_for(retry_started.wait(), timeout=1)
+    other_work = AsyncMock()
+    device._schedule("other_sensor", other_work)
+    await real_sleep(0)
+    other_work.assert_awaited_once()
+
+    await device.cleanup_resources()
+
+    assert task.cancelled()
+    assert device._background_tasks == {}
+    assert device._call.await_count == 1

@@ -22,6 +22,8 @@ from psnawp_api.core.psnawp_exceptions import (
 )
 from psnawp_api.models.title_stats import TitleStats
 from pyremoteplay import RPDevice
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import Timeout as RequestsTimeout
 from ucapi import media_player
 from ucapi_framework.device import PollingDevice
 
@@ -392,31 +394,50 @@ class PSNAccount(PollingDevice):
         psn = self._psn
         if psn is None:
             return
-        try:
-            if self.psn_authenticated is None:
-                user = await self._call(psn.get_user)
+        # Only startup/reconnect checks receive short transport retries.
+        retry_delays = (2, 5) if self.psn_authenticated is None else ()
+        for attempt in range(len(retry_delays) + 1):
+            try:
+                if self.psn_authenticated is None:
+                    user = await self._call(psn.get_user)
+                    expected = self._device_config.psn_account_id
+                    if expected and account_id_to_base64(expected) != account_id_to_base64(user.account_id):
+                        raise PSNAWPAuthenticationError("PSN account differs from the saved account")
+                    self.psn_authenticated = True
+                    self.push_update()
+                data = await self._call(psn.get_data)
                 expected = self._device_config.psn_account_id
-                if expected and account_id_to_base64(expected) != account_id_to_base64(user.account_id):
+                if expected and account_id_to_base64(expected) != account_id_to_base64(data.account_id):
                     raise PSNAWPAuthenticationError("PSN account differs from the saved account")
-                self.psn_authenticated = True
-                self.push_update()
-            data = await self._call(psn.get_data)
-            expected = self._device_config.psn_account_id
-            if expected and account_id_to_base64(expected) != account_id_to_base64(data.account_id):
-                raise PSNAWPAuthenticationError("PSN account differs from the saved account")
-            self._presence_data, self._presence_time = data, time.monotonic()
-            self.psn_authenticated, self.psn_error = True, ""
-            if not expected:
-                self._save(psn_account_id=data.account_id)
-        except AUTH_ERRORS:
-            self._token_response = None
-            self.psn_authenticated, self.psn_error = False, "PSN authentication expired"
-            self._presence_data = None
-            self.installed_inventory_available = False
-            self.installed_count = None
-        except Exception as exc:  # noqa: BLE001 - isolate upstream failures at the service boundary
-            self.psn_error = "PSN temporarily unreachable"
-            _LOG.warning("[%s] PSN presence unavailable: %s", self.log_id, type(exc).__name__)
+                self._presence_data, self._presence_time = data, time.monotonic()
+                self.psn_authenticated, self.psn_error = True, ""
+                if not expected:
+                    self._save(psn_account_id=data.account_id)
+            except AUTH_ERRORS:
+                self._token_response = None
+                self.psn_authenticated, self.psn_error = False, "PSN authentication expired"
+                self._presence_data = None
+                self.installed_inventory_available = False
+                self.installed_count = None
+            except (RequestsConnectionError, RequestsTimeout) as exc:
+                self.psn_error = "PSN temporarily unreachable"
+                if attempt < len(retry_delays):
+                    delay = retry_delays[attempt]
+                    _LOG.debug(
+                        "[%s] Initial PSN check failed: %s; retrying in %ss",
+                        self.log_id,
+                        type(exc).__name__,
+                        delay,
+                    )
+                    # Release the event loop and session worker for other sensors.
+                    # Cleanup cancels this background task on standby/disconnect.
+                    await asyncio.sleep(delay)
+                    continue
+                _LOG.warning("[%s] PSN presence unavailable: %s", self.log_id, type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001 - isolate upstream failures at the service boundary
+                self.psn_error = "PSN temporarily unreachable"
+                _LOG.warning("[%s] PSN presence unavailable: %s", self.log_id, type(exc).__name__)
+            break
         self._publish()
         self._schedule_account_refreshes()
 
