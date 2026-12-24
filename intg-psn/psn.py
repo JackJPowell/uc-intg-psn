@@ -12,7 +12,6 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from typing import Any, TypeVar
 
 from playdirector import ConsoleController, ConsoleError, account_id_to_base64
@@ -208,7 +207,22 @@ class PSNAccount(PollingDevice):
         """One worker owns all access to the synchronous PSNAWP session."""
         if self._executor is None:
             raise CloudError("PSN account is disconnected")
-        return await asyncio.get_running_loop().run_in_executor(self._executor, partial(function, *args, **kwargs))
+        queued = time.monotonic()
+
+        def run() -> _T:
+            started = time.monotonic()
+            try:
+                return function(*args, **kwargs)
+            finally:
+                _LOG.debug(
+                    "[%s] PSN %s finished in %.2fs after %.2fs queued",
+                    self.log_id,
+                    getattr(function, "__name__", type(function).__name__),
+                    time.monotonic() - started,
+                    started - queued,
+                )
+
+        return await asyncio.get_running_loop().run_in_executor(self._executor, run)
 
     def _schedule(self, name: str, factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
         task = self._background_tasks.get(name)
@@ -358,9 +372,9 @@ class PSNAccount(PollingDevice):
         self._schedule_account_refreshes()
 
     def _schedule_account_refreshes(self) -> None:
-        """Start due account work as soon as authentication or title data arrives."""
+        """Start due account work independently of the authentication sensor."""
         now = time.monotonic()
-        if self._psn and self.psn_authenticated:
+        if self._psn:
             if self.psn_media_title_id and now >= self._next_progress:
                 self._next_progress = now + 300
                 self._schedule("progress", self._refresh_progress)
@@ -480,8 +494,8 @@ class PSNAccount(PollingDevice):
         self.push_update()
 
     async def get_game_library(self, limit: int = 10, offset: int = 0) -> tuple[list[TitleStats], int | None]:
-        if not self._psn or not self.psn_authenticated:
-            raise CloudError("PSN authentication is unavailable")
+        if not self._psn:
+            raise CloudError("PSN account is unavailable")
         rows, total = await self._call(self._psn.get_game_page, limit, offset)
         self._total_game_count = total
         return rows, total
@@ -525,7 +539,7 @@ class PSNAccount(PollingDevice):
         return None
 
     async def launch_game(self, title_id: str) -> None:
-        if not self.can_launch_games or not self._psn or not self.psn_authenticated:
+        if not self.can_launch_games or not self._psn:
             raise CloudError("A PSN account and selected PS5 are required")
         title_id = normalize_title_id(title_id)
         duid = self._device_config.launch_device_id

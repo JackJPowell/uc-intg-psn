@@ -337,10 +337,11 @@ async def test_profile_selector_initially_empty_and_publishes_runtime_options():
 
 
 @pytest.mark.asyncio
-async def test_browser_pagination_and_playtime_come_from_stats():
+@pytest.mark.parametrize("authenticated", [None, False, True])
+async def test_browser_pagination_and_playtime_come_from_stats(authenticated):
     cfg = config()
     device = PSNAccount(cfg)
-    device.psn_authenticated = True
+    device.psn_authenticated = authenticated
     stats = SimpleNamespace(
         title_id="PPSA12345",
         name="Game",

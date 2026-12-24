@@ -9,11 +9,39 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from requests import Response
+from psnawp_api.core.psnawp_exceptions import PSNAWPUnauthorizedError
+from requests import Request, Response, Timeout
 
-from api import PlayStationNetwork
+from api import PlayStationNetwork, TimeoutAdapter
 from const import PSNConfig
 from psn import PSNAccount
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_http_timing_excludes_credentials_even_when_request_fails(monkeypatch, caplog, failed):
+    request = Request(
+        "GET",
+        "https://example.invalid/oauth?code=secret-code",
+        headers={"Cookie": "npsso=secret-cookie"},
+    ).prepare()
+    response = Response()
+    response.status_code = 200
+    transport = Mock(
+        side_effect=Timeout("secret-error") if failed else None,
+        return_value=response,
+    )
+    monkeypatch.setattr("api.HTTPAdapter.send", transport)
+    monkeypatch.setattr("api._PSN_REQUEST_LIMITER", Mock())
+    with caplog.at_level("DEBUG", logger="api"):
+        if failed:
+            with pytest.raises(Timeout):
+                TimeoutAdapter().send(request)
+        else:
+            assert TimeoutAdapter().send(request) is response
+    assert "PSN HTTP GET example.invalid/oauth finished in" in caplog.text
+    assert f"status={'failed' if failed else '200'}" in caplog.text
+    assert "secret" not in caplog.text
+    assert transport.call_args.kwargs["timeout"] == (3, 10)
 
 
 @pytest.mark.parametrize("reuse_token", [False, True])
@@ -189,10 +217,11 @@ def test_inventory_artwork_uses_cached_history_and_batches_missing_titles():
     api.get_game_page.assert_not_called()
 
 
-async def test_active_game_metrics_are_queued_before_account_totals_and_inventory():
+@pytest.mark.parametrize("authenticated", [None, False, True])
+async def test_active_game_metrics_are_queued_before_account_totals_and_inventory(authenticated):
     device = PSNAccount(PSNConfig("account", "PSN", "secret", launch_device_id="console"))
     device._psn = Mock()
-    device.psn_authenticated = True
+    device.psn_authenticated = authenticated
     device.psn_media_title_id = "PPSA12345"
     device._schedule = Mock()
     device._schedule_account_refreshes()
@@ -202,3 +231,31 @@ async def test_active_game_metrics_are_queued_before_account_totals_and_inventor
         "trophies",
         "inventory",
     ]
+
+
+@pytest.mark.parametrize("authenticated", [None, False, True])
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_library_requests_reach_psn_regardless_of_authentication_sensor(authenticated, rejected):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret"))
+    device._psn = SimpleNamespace(get_game_page=Mock())
+    device.psn_authenticated = authenticated
+    device._call = AsyncMock(return_value=([], 0))
+    if rejected:
+        device._call.side_effect = PSNAWPUnauthorizedError("Expired token")
+        with pytest.raises(PSNAWPUnauthorizedError):
+            await device.get_game_library(20, 0)
+    else:
+        assert await device.get_game_library(20, 0) == ([], 0)
+    device._call.assert_awaited_once_with(device._psn.get_game_page, 20, 0)
+
+
+@pytest.mark.parametrize("authenticated", [None, False, True])
+async def test_launch_requests_reach_psn_regardless_of_authentication_sensor(monkeypatch, authenticated):
+    device = PSNAccount(PSNConfig("account", "PSN", "secret", launch_device_id="console"))
+    device._psn = Mock()
+    device.psn_authenticated = authenticated
+    device._call = AsyncMock()
+    service = SimpleNamespace(launch=Mock())
+    monkeypatch.setattr("psn.SonyConsoleService", lambda _: service)
+    await device.launch_game("PPSA12345")
+    device._call.assert_awaited_once_with(service.launch, "PPSA12345", "console")

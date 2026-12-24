@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from psnawp_api import PSNAWP
 from psnawp_api.core.authenticator import TokenResponse
@@ -64,15 +65,31 @@ class TimeoutAdapter(HTTPAdapter):
         cert: str | tuple[str, str] | None = None,
         proxies: dict[str, str] | None = None,
     ) -> Response:
-        _PSN_REQUEST_LIMITER.try_acquire()
-        return super().send(
-            request,
-            stream=stream,
-            timeout=(3, 10) if timeout is None else timeout,
-            verify=verify,
-            cert=cert,
-            proxies=proxies,
-        )
+        started = time.monotonic()
+        response = None
+        try:
+            _PSN_REQUEST_LIMITER.try_acquire()
+            response = super().send(
+                request,
+                stream=stream,
+                timeout=(3, 10) if timeout is None else timeout,
+                verify=verify,
+                cert=cert,
+                proxies=proxies,
+            )
+            return response
+        finally:
+            # Authorization URLs contain codes and cookies; never log their
+            # query strings, headers, bodies, or exception messages here.
+            url = urlsplit(request.url or "")
+            _LOG.debug(
+                "PSN HTTP %s %s%s finished in %.2fs (status=%s)",
+                request.method,
+                url.hostname,
+                url.path,
+                time.monotonic() - started,
+                response.status_code if response is not None else "failed",
+            )
 
 
 @dataclass

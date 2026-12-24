@@ -117,7 +117,7 @@ class PSNMediaPlayer(MediaPlayerEntity):
             return StatusCodes.SERVER_ERROR
 
     async def browse(self, options: media_player.BrowseOptions) -> BrowseResults | StatusCodes:
-        if not self._device.has_psn or not self._device.psn_authenticated:
+        if not self._device.has_psn:
             return StatusCodes.SERVICE_UNAVAILABLE
         total: int | None
         paging = options.paging
